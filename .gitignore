@@ -23,3 +23,7 @@ backups/
 *.vvp
 *.vcd
 .DS_Store
+
+# Internal design & audit docs
+AUDIT.md
+spec.md

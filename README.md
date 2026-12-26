@@ -11,7 +11,7 @@
 
 Follow the [Integration Guide](INTEGRATION.md) to place `pinmux_ret_aon` between domain-exit isolation and the padring, and provide an independent `pmu_save_<domain>` control for each switchable domain. Custom physical library definitions must declare `supply_roles` for every power/ground pin. Staggered dual-row placement, POC hookup, and Innovus database verification callbacks are documented in the same guide.
 
-The generator records input, source, and artifact digests, and refuses to overwrite locally modified managed files. See [AUDIT.md](AUDIT.md) for the full design audit and v1.2.1 remediation record.
+The generator records input, source, and artifact digests, and refuses to overwrite locally modified managed files.
 
 ## Key Features
 
@@ -226,9 +226,7 @@ ruff format --check src tests
 │   ├── cli.py               # CLI entrypoint
 │   └── emitters/            # RTL / PnR / SDC / UPF / Verify / PCB / Manifest emitters
 ├── tests/                   # Unit tests, 4-layer verification funnel, property fuzzing, and scale benchmark
-├── spec.md                  # Architecture and specification document
 ├── INTEGRATION.md           # Top-level integration, PMU sequencing, and Innovus handoff guide
-├── AUDIT.md                 # Design audit findings and v1.2.1 remediation log
 ├── pyproject.toml
 └── LICENSE
 ```
