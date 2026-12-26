@@ -1,0 +1,212 @@
+meta:
+  target: "fpga"
+  foundry: "XILINX"
+  process: "UltraScale+"
+  version: "1.2"
+  fpga_analog_mode: "stub"
+
+side_orient:
+  N: "R0"
+  S: "R0"
+  E: "R0"
+  W: "R0"
+  NW: "R0"
+  NE: "R0"
+  SE: "R0"
+  SW: "R0"
+
+std_cells:
+  ckmux2:
+    module: "BUFGMUX"
+    ports:
+      i0: "I0"
+      i1: "I1"
+      sel: "S"
+      z: "O"
+    dont_touch_synth: false
+    size_only_pnr: false
+
+electrical_enums:
+  pull: ["NONE", "PU", "PD", "KEEPER"]
+  slew: ["SLOW", "FAST"]
+
+phys_cells:
+  VDDIO_1V8:
+    module: null
+    kind: "PG"
+    supply_pins: ['VDDPST']
+    supply_roles: {'VDDPST': 'io_vdd'}
+  VSSIO_1V8:
+    module: null
+    kind: "PG"
+    supply_pins: ['VSSPST']
+    supply_roles: {'VSSPST': 'io_vss'}
+  VDDCORE:
+    module: null
+    kind: "PG"
+    supply_pins: ['VDD']
+    supply_roles: {'VDD': 'core_vdd'}
+  VSSCORE:
+    module: null
+    kind: "PG"
+    supply_pins: ['VSS']
+    supply_roles: {'VSS': 'core_vss'}
+  POC_1V8:
+    module: null
+    kind: "POC"
+    supply_pins: ['VDD', 'VDDPST']
+    supply_roles: {'VDD': 'core_vdd', 'VDDPST': 'io_vdd'}
+    bank_net_drivers:
+      POC_OUT: "poc_h"
+  CORNER:
+    module: null
+    kind: "CORNER"
+  BREAKER:
+    module: null
+    kind: "BREAKER"
+  FILLERS: []
+
+io_cells:
+  GPIO_1V8_BI:
+    module: "IOBUF"
+    category: "digital_bi"
+    voltages: ["1.8V", "3.3V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "FPGA_IOBUF_1V8"
+    bank_net_sinks: {}
+    ports:
+      pad: { name: "IO" }
+      i: { name: "I", active: "high" }
+      c: { name: "O", active: "high" }
+      oe: { name: "T", active: "low" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        2mA: "2'b00"
+        4mA: "2'b01"
+        8mA: "2'b10"
+        12mA: "2'b11"
+      slew:
+        FAST: "1'b0"
+        SLOW: "1'b1"
+    tie_offs: {}
+
+  I2C_1V8_FS:
+    module: "IOBUF"
+    category: "digital_bi"
+    voltages: ["1.8V", "3.3V_TOL"]
+    fail_safe: true
+    native_od: false
+    ibis_model: "FPGA_IOBUF_I2C"
+    bank_net_sinks: {}
+    ports:
+      pad: { name: "IO" }
+      i: { name: "I", active: "high" }
+      c: { name: "O", active: "high" }
+      oe: { name: "T", active: "low" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PU: "2'b10"
+        PD: "2'b01"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  DIN_1V8:
+    module: "IBUF"
+    category: "digital_in"
+    voltages: ["1.8V", "3.3V"]
+    fail_safe: true
+    native_od: false
+    ibis_model: "FPGA_IBUF_1V8"
+    bank_net_sinks: {}
+    ports:
+      pad: { name: "I" }
+      c: { name: "O", active: "high" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds: {}
+    tie_offs: {}
+
+  GPIO_ANA_SW_1V8:
+    module: "IOBUF"
+    category: "mixed_ana"
+    voltages: ["1.8V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "FPGA_IOBUF_MIXED"
+    bank_net_sinks: {}
+    analog:
+      aio_port: null
+      sw_en_port: null
+      force_dig_off: ["ie", "oe", "pull", "keeper"]
+    ports:
+      pad: { name: "IO" }
+      i: { name: "I", active: "high" }
+      c: { name: "O", active: "high" }
+      oe: { name: "T", active: "low" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  GPIO_ANA_TAP_1V8:
+    module: "IOBUF"
+    category: "mixed_ana"
+    voltages: ["1.8V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "FPGA_IOBUF_MIXED_TAP"
+    bank_net_sinks: {}
+    analog:
+      aio_port: null
+      sw_en_port: null
+      force_dig_off: ["ie", "oe", "pull", "keeper"]
+    ports:
+      pad: { name: "IO" }
+      i: { name: "I", active: "high" }
+      c: { name: "O", active: "high" }
+      oe: { name: "T", active: "low" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  PAD_ANA_ONLY_1V8:
+    module: null
+    category: "ana_cell"
+    voltages: ["1.8V", "3.3V"]
+    analog:
+      aio_port: null
+    ports:
+      pad: { name: "PAD" }
+    encode: {}
+    tie_offs: {}
+
+  HARD_MACRO_BYPASS:
+    module: null
+    category: "ana_direct"
+    voltages: ["ANY"]
+    ports:
+      pad: { name: "PAD" }
+    encode: {}
+    tie_offs: {}

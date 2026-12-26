@@ -1,0 +1,482 @@
+"""PnR emitter: Innovus chip.io / bump tcl, ICC2 io place tcl, preserve constraints."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from ..elaborator import ElaboratedDesign, ensure_elaborated
+from ..ir import Pad, PinmuxIR
+from ..utils import make_header, write_text_file
+
+_SIDE_INNOVUS = {"N": "top", "S": "bottom", "E": "right", "W": "left"}
+_SIDE_ICC2 = {"N": "top", "S": "bottom", "E": "right", "W": "left"}
+_CORNER_INNOVUS = {"NE": "topright", "NW": "topleft", "SE": "bottomright", "SW": "bottomleft"}
+_CORNER_ICC2 = {"NE": "top_right", "NW": "top_left", "SE": "bottom_right", "SW": "bottom_left"}
+
+
+def emit_pnr(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> list[Path]:
+    """Emit Innovus, ICC2, and phased preserve scripts under out/pnr/."""
+    design = ensure_elaborated(target)
+    ir = design.ir
+    out_root = Path(out_dir)
+    written: list[Path] = []
+
+    inv_path = out_root / design.symbols.artifact_paths["pnr:innovus"]
+    if ir.global_cfg.pkg_style == "flip_chip":
+        write_text_file(inv_path, _emit_innovus_bump(ir))
+    else:
+        write_text_file(inv_path, _emit_innovus_io(design, ir))
+    written.append(inv_path)
+    if ir.tech.target == "asic":
+        check_path = out_root / design.symbols.artifact_paths["pnr:innovus_check"]
+        write_text_file(check_path, _emit_innovus_check(design, ir))
+        written.append(check_path)
+
+    icc_path = out_root / design.symbols.artifact_paths["pnr:icc2"]
+    write_text_file(icc_path, _emit_icc2_io(design, ir))
+    written.append(icc_path)
+
+    snps_path = out_root / design.symbols.artifact_paths["pnr:preserve_snps"]
+    write_text_file(snps_path, _emit_preserve(design, tool="snps", ir=ir))
+    written.append(snps_path)
+
+    cdns_path = out_root / design.symbols.artifact_paths["pnr:preserve_cdns"]
+    write_text_file(cdns_path, _emit_preserve(design, tool="cdns", ir=ir))
+    written.append(cdns_path)
+
+    return written
+
+
+def _cell_module(ir: PinmuxIR, cell_type: str) -> str | None:
+    if cell_type in ir.tech.io_cells:
+        return ir.tech.io_cells[cell_type].module
+    if cell_type in ir.tech.phys_cells:
+        return ir.tech.phys_cells[cell_type].module
+    return None
+
+
+def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
+    ir = ir if ir is not None else design.ir
+    hdr = make_header(
+        ir.spec_sha256,
+        style="hash",
+        extra_lines=[f"Innovus IO file (pkg_style={ir.global_cfg.pkg_style})"],
+    )
+    lines = [hdr.rstrip()]
+    if ir.tech.target == "asic":
+        lines.append("# REQUIRED: finish top-level IO integration and source innovus_check.tcl after placement")
+    if not ir.global_cfg.pg_in_rtl:
+        poc_notes = [
+            f"{bnet.net_name} (u_{ir.get_pad(bnet.driver_cell).reg_lower}/{bnet.driver_pin} -> {ir.global_cfg.padring_inst}/{bnet.net_name})"
+            for bank in sorted(ir.bank_poc_nets_all.keys())
+            for bnet in ir.bank_poc_nets_all[bank]
+            if bnet.sink_count > 0
+            and ir.get_pad(bnet.driver_cell) is not None
+            and _cell_module(ir, ir.get_pad(bnet.driver_cell).cell_type)
+            and bnet.driver_pin
+        ]
+        if poc_notes:
+            lines.append(f"# NOTE (pg_in_rtl=false): connect bank POC nets in Innovus Tcl: {'; '.join(poc_notes)}")
+    lines.extend(["(globals", "  version = 2", "  io_order = default", ")", "(iopad"])
+    stagger = ir.global_cfg.pkg_style == "wire_bond_staggered"
+    pr_prefix = f"{ir.global_cfg.padring_inst}/" if ir.global_cfg.padring_inst else ""
+
+    for corner in ("NW", "NE", "SE", "SW"):
+        c_pads = [p for p in ir.pads if p.side == corner and p.pad_kind == "CORNER" and _cell_module(ir, p.cell_type)]
+        if c_pads:
+            lines.append(f"  ({_CORNER_INNOVUS[corner]}")
+            for p in c_pads:
+                mod = _cell_module(ir, p.cell_type)
+                if not mod:
+                    continue
+                cell_attr = f' cell="{mod}"' if not ir.global_cfg.pg_in_rtl else ""
+                rp = design.pad_by_name[p.pad_name]
+                inst_nm = f"{pr_prefix}{rp.padring_inst_rel}" if ir.global_cfg.pg_in_rtl else f"u_{p.reg_lower}"
+                orient = ir.tech.side_orient.get(corner, ir.tech.side_orient.get(corner[0], "R0"))
+                lines.append(f'    (inst name="{inst_nm}"{cell_attr} orientation={orient})')
+            lines.append("  )")
+
+    for side in ("N", "S", "E", "W"):
+        s_pads = [p for p in ir.pads if p.side == side and p.pad_kind != "ANA_DIRECT" and _cell_module(ir, p.cell_type)]
+        if not s_pads:
+            continue
+        orient = ir.tech.side_orient.get(side, "R0")
+        lines.append(f"  ({_SIDE_INNOVUS[side]}")
+        if stagger:
+            for row in ("OUTER", "INNER"):
+                row_pads = [p for p in s_pads if p.ring_row == row and _cell_module(ir, p.cell_type)]
+                if not row_pads:
+                    continue
+                lines.append(f"    # row={row} (configure offset per package staggered pitch)")
+                for p in row_pads:
+                    mod = _cell_module(ir, p.cell_type)
+                    cell_attr = f' cell="{mod}"' if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl and mod) else ""
+                    rp = design.pad_by_name[p.pad_name]
+                    inst_nm = (
+                        f"u_{p.reg_lower}"
+                        if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl)
+                        else f"{pr_prefix}{rp.padring_inst_rel}"
+                    )
+                    lines.append(f'    (inst name="{inst_nm}"{cell_attr} orientation={orient})')
+        else:
+            for p in s_pads:
+                mod = _cell_module(ir, p.cell_type)
+                if not mod:
+                    continue
+                cell_attr = f' cell="{mod}"' if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl) else ""
+                rp = design.pad_by_name[p.pad_name]
+                inst_nm = (
+                    f"u_{p.reg_lower}"
+                    if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl)
+                    else f"{pr_prefix}{rp.padring_inst_rel}"
+                )
+                lines.append(f'    (inst name="{inst_nm}"{cell_attr} orientation={orient})')
+        lines.append("  )")
+    lines.append(")")
+    return "\n".join(lines) + "\n"
+
+
+def _resolve_pg_supply_net(ir: PinmuxIR, p: Pad) -> str:
+    """Resolve PG pad's actual Bank supply net (matches upf.py mapping)."""
+    bank = ir.io_banks.get(p.io_bank)
+    if not bank:
+        return p.pad_name
+    pc = ir.tech.phys_cells.get(p.cell_type)
+    if not pc or len(set(pc.supply_roles.values())) != 1:
+        raise ValueError(f"Ambiguous PG supply for {p.pad_name}")
+    return bank.supply_net(next(iter(pc.supply_roles.values())))
+
+
+def _emit_innovus_bump(ir: PinmuxIR) -> str:
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=["Innovus flip-chip bump placement"])
+    lines = [hdr.rstrip()]
+    if ir.tech.target == "asic":
+        lines.append("# Bumps only. Complete cell creation and wiring, then source innovus_check.tcl")
+    for p in ir.pads:
+        if not p.bump_coord or p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC":
+            continue
+        parts = [c.strip() for c in p.bump_coord.split(",")]
+        if len(parts) != 2:
+            continue
+        x, y = parts[0], parts[1]
+        net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
+        lines.append(f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -location {{{x} {y}}}")
+        lines.append(f"assign_signal_to_bump -bumps bump_{p.reg_lower} -net {net_name}")
+    return "\n".join(lines) + "\n"
+
+
+def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
+    ir = ir if ir is not None else design.ir
+    hdr = make_header(
+        ir.spec_sha256,
+        style="hash",
+        extra_lines=[f"ICC2 IO placement (pkg_style={ir.global_cfg.pkg_style})"],
+    )
+    lines = [
+        hdr.rstrip(),
+        'if {![info exists PINMUX_HIER_PREFIX]} { set PINMUX_HIER_PREFIX "" }',
+        'if {$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]} { append PINMUX_HIER_PREFIX "/" }',
+        f'if {{![info exists PINMUX_PADRING_INST]}} {{ set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}" }}',
+        "",
+    ]
+    pr_prefix = "${PINMUX_HIER_PREFIX}${PINMUX_PADRING_INST}/"
+
+    def _icc2_cell_path(p: Pad) -> str:
+        if p.is_phys_pad and not ir.global_cfg.pg_in_rtl:
+            return f"${{PINMUX_HIER_PREFIX}}u_{p.reg_lower}"
+        return f"{pr_prefix}{design.pad_by_name[p.pad_name].padring_inst_rel}"
+
+    # Create PG/Corner/Breaker/POC cells when pg_in_rtl == false + connect ALL POC nets
+    if not ir.global_cfg.pg_in_rtl:
+        lines.append("# Physical helper cells (pg_in_rtl = false)")
+        for p in ir.pads:
+            if not p.is_phys_pad:
+                continue
+            mod = _cell_module(ir, p.cell_type)
+            if mod:
+                lines.append(f'create_cell -lib_cells {mod} "${{PINMUX_HIER_PREFIX}}u_{p.reg_lower}"')
+        for bank in sorted(ir.bank_poc_nets_all.keys()):
+            for bnet in ir.bank_poc_nets_all[bank]:
+                drv_pad = ir.get_pad(bnet.driver_cell)
+                if bnet.sink_count > 0 and drv_pad and _cell_module(ir, drv_pad.cell_type) and bnet.driver_pin:
+                    lines.append(f'create_net "${{PINMUX_HIER_PREFIX}}{bnet.net_name}"')
+                    lines.append(
+                        f'connect_net [get_nets "${{PINMUX_HIER_PREFIX}}{bnet.net_name}"] [list '
+                        f'[get_pins "${{PINMUX_HIER_PREFIX}}u_{drv_pad.reg_lower}/{bnet.driver_pin}"] '
+                        f'[get_pins "${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{bnet.net_name}"]]'
+                    )
+        lines.append("")
+
+    if ir.global_cfg.pkg_style == "flip_chip":
+        lines.append("# Flip-chip bump creation (includes ANA_DIRECT; excludes CORNER/BREAKER/POC)")
+        for p in ir.pads:
+            if not p.bump_coord or p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC":
+                continue
+            parts = [c.strip() for c in p.bump_coord.split(",")]
+            if len(parts) == 2:
+                net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
+                lines.append(
+                    f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -origin {{{parts[0]} {parts[1]}}}"
+                )
+                lines.append(f"connect_net [get_nets -quiet {net_name}] [get_pins -quiet bump_{p.reg_lower}/*]")
+    elif ir.global_cfg.pkg_style == "wire_bond_staggered":
+        lines.append("# Staggered dual-ring IO placement")
+        lines.append("create_io_ring -name chip_io_ring_outer")
+        lines.append("create_io_ring -name chip_io_ring_inner")
+        for row, ring_name in (("OUTER", "chip_io_ring_outer"), ("INNER", "chip_io_ring_inner")):
+            for side in ("N", "S", "E", "W"):
+                cells = [
+                    _icc2_cell_path(p)
+                    for p in ir.pads
+                    if p.side == side
+                    and p.ring_row == row
+                    and p.pad_kind != "ANA_DIRECT"
+                    and _cell_module(ir, p.cell_type)
+                ]
+                if cells:
+                    cell_list = " ".join(f'"{c}"' for c in cells)
+                    lines.append(f"add_to_io_guide {ring_name}.{_SIDE_ICC2[side]} [get_cells [list {cell_list}]]")
+        _append_icc2_corners(ir, lines, _icc2_cell_path, ring_name="chip_io_ring_outer")
+        lines.append("place_io")
+        _append_icc2_fillers(ir, lines)
+    else:
+        lines.append("# Single-ring IO placement")
+        lines.append("create_io_ring -name chip_io_ring")
+        for side in ("N", "S", "E", "W"):
+            cells = [
+                _icc2_cell_path(p)
+                for p in ir.pads
+                if p.side == side and p.pad_kind != "ANA_DIRECT" and _cell_module(ir, p.cell_type)
+            ]
+            if cells:
+                cell_list = " ".join(f'"{c}"' for c in cells)
+                lines.append(f"add_to_io_guide chip_io_ring.{_SIDE_ICC2[side]} [get_cells [list {cell_list}]]")
+        _append_icc2_corners(ir, lines, _icc2_cell_path, ring_name="chip_io_ring")
+        lines.append("place_io")
+        _append_icc2_fillers(ir, lines)
+    return "\n".join(lines) + "\n"
+
+
+def _append_icc2_corners(
+    ir: PinmuxIR, lines: list[str], cell_path_fn: object, *, ring_name: str = "chip_io_ring"
+) -> None:
+    corners = [p for p in ir.pads if p.pad_kind == "CORNER" and _cell_module(ir, p.cell_type)]
+    if corners:
+        lines.append("# Corner placement onto IO ring corner guides")
+        for c in corners:
+            side_kw = _CORNER_ICC2.get(c.side, "top_left")
+            inst = cell_path_fn(c)  # type: ignore[operator]
+            lines.append(f'add_to_io_guide {ring_name}.{side_kw} [get_cells [list "{inst}"]]')
+
+
+def _append_icc2_fillers(ir: PinmuxIR, lines: list[str]) -> None:
+    if ir.tech.fillers:
+        lines.append(
+            f"create_io_filler_cells -io_guides [get_io_guides *] -reference_cells {{{' '.join(ir.tech.fillers)}}}"
+        )
+
+
+def _emit_preserve(design: ElaboratedDesign, tool: str, ir: PinmuxIR | None = None) -> str:
+    ir = ir if ir is not None else design.ir
+    label = "Synopsys (DC / ICC2)" if tool == "snps" else "Cadence (Genus / Innovus Common UI)"
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=[f"Preserve constraints for {label}"])
+    lines = [
+        hdr.rstrip(),
+        'if {![info exists PINMUX_STAGE]} { set PINMUX_STAGE "synth" }',
+        'if {![info exists PINMUX_HIER_PREFIX]} { set PINMUX_HIER_PREFIX "" }',
+        'if {$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]} { append PINMUX_HIER_PREFIX "/" }',
+        f'if {{![info exists PINMUX_PADRING_INST]}} {{ set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}" }}',
+    ]
+    if tool == "cdns":
+        lines.extend(
+            [
+                "proc _pm_set_db {objs attr val} {",
+                "  if {[llength $objs] > 0} {",
+                "    set_db $objs $attr $val",
+                "  }",
+                "}",
+            ]
+        )
+    lines.extend(
+        [
+            "",
+            "# 1. Protect physical IO cell instances (and phys cells when pg_in_rtl=true)",
+        ]
+    )
+    for p in ir.pads:
+        if p.pad_kind == "ANA_DIRECT":
+            continue
+        if p.is_phys_pad and not ir.global_cfg.pg_in_rtl:
+            continue
+        if _cell_module(ir, p.cell_type):
+            inst_rel = design.pad_by_name[p.pad_name].padring_inst_rel
+            full_path = f"${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{inst_rel}"
+            if tool == "snps":
+                lines.append(f"set_dont_touch [get_cells -quiet {full_path}]")
+            else:
+                lines.append(f'_pm_set_db [get_db insts "{full_path}"] .dont_touch true')
+
+    lines.append("")
+    lines.append("# 2. Protect top-level PAD nets and analog nets")
+    for p in ir.pads:
+        if p.is_phys_pad:
+            continue
+        if tool == "snps":
+            lines.append(f"set_dont_touch [get_nets -quiet {p.pad_name}]")
+            if p.analog_sig:
+                lines.append(f"set_dont_touch [get_nets -quiet {p.analog_sig}]")
+        else:
+            lines.append(f'_pm_set_db [get_db nets "{p.pad_name}"] .dont_touch true')
+            if p.analog_sig:
+                lines.append(f'_pm_set_db [get_db nets "{p.analog_sig}"] .dont_touch true')
+
+    lines.append("")
+    lines.append(
+        "# 3. Protect ALL CKMUX tree cells (root + intermediate stages; dont_touch in synth, size_only/size_ok in PnR)"
+    )
+    ck_entries: list[tuple[str, str]] = []
+    seen_ck: set[tuple[str, str]] = set()
+    for cp in ir.clock_pins:
+        for pm in cp.pads:
+            owner_mod = pm.get("owner_module") or ""
+            inst_list = pm.get("ckmux_insts") or ([pm["ckmux_inst"]] if pm.get("ckmux_inst") else [])
+            for inst in inst_list:
+                key = (owner_mod, inst)
+                if key not in seen_ck:
+                    seen_ck.add(key)
+                    ck_entries.append(key)
+    ck_cfg = ir.tech.ckmux2
+    do_dt_synth = True if ck_cfg is None else ck_cfg.dont_touch_synth
+    do_so_pnr = True if ck_cfg is None else ck_cfg.size_only_pnr
+    for owner_mod, inst in sorted(ck_entries):
+        ck_path = f"${{PINMUX_HIER_PREFIX}}u_{owner_mod}/{inst}" if owner_mod else f"${{PINMUX_HIER_PREFIX}}*/{inst}"
+        if do_dt_synth and do_so_pnr:
+            lines.append('if {$PINMUX_STAGE eq "synth"} {')
+            if tool == "snps":
+                lines.append(f"  set_dont_touch [get_cells -quiet {ck_path}]")
+            else:
+                lines.append(f'  _pm_set_db [get_db insts "{ck_path}"] .dont_touch true')
+            lines.append("} else {")
+            if tool == "snps":
+                lines.append(f"  set_size_only [get_cells -quiet {ck_path}] true")
+            else:
+                lines.append(f'  _pm_set_db [get_db insts "{ck_path}"] .dont_touch size_ok')
+            lines.append("}")
+        elif do_dt_synth:
+            lines.append('if {$PINMUX_STAGE eq "synth"} {')
+            if tool == "snps":
+                lines.append(f"  set_dont_touch [get_cells -quiet {ck_path}]")
+            else:
+                lines.append(f'  _pm_set_db [get_db insts "{ck_path}"] .dont_touch true')
+            lines.append("}")
+        elif do_so_pnr:
+            lines.append('if {$PINMUX_STAGE ne "synth"} {')
+            if tool == "snps":
+                lines.append(f"  set_size_only [get_cells -quiet {ck_path}] true")
+            else:
+                lines.append(f'  _pm_set_db [get_db insts "{ck_path}"] .dont_touch size_ok')
+            lines.append("}")
+
+    lines.append("")
+    lines.append("# 4. Keep pinmux_core boundaries un-ungrouped (synth stage only)")
+    lines.append('if {$PINMUX_STAGE eq "synth"} {')
+    for dom in ir.domains:
+        if tool == "snps":
+            lines.append(f"  set_ungroup [get_designs -quiet {dom.core_module}] false")
+        else:
+            lines.append(f'  _pm_set_db [get_db modules "{dom.core_module}"] .ungroup_ok false')
+    lines.append("}")
+
+    if ir.global_cfg.dft_bypass_gen == "port_hook":
+        lines.append("")
+        lines.append("# 5. Preserve dft_pad_bypass port_hook shell during synthesis")
+        lines.append('if {$PINMUX_STAGE eq "synth"} {')
+        for dom in ir.domains:
+            if tool == "snps":
+                lines.append(f"  set_dont_touch [get_cells -quiet ${{PINMUX_HIER_PREFIX}}u_{dom.dft_bypass_module}]")
+            else:
+                lines.append(
+                    f'  _pm_set_db [get_db insts "${{PINMUX_HIER_PREFIX}}u_{dom.dft_bypass_module}"] .dont_touch true'
+                )
+        lines.append("}")
+
+    if tool == "cdns":
+        lines.append("")
+        lines.append('rename _pm_set_db ""')
+
+    return "\n".join(lines) + "\n"
+
+
+def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
+    """Require site-specific database checks after top-level IO integration."""
+    ir = ir if ir is not None else design.ir
+    lines = [
+        make_header(ir.spec_sha256, style="hash", extra_lines=["Mandatory post-placement Innovus checks"]).rstrip(),
+        "# Complete physical helper creation, supply/POC routing and row placement first.",
+        "# Define pinmux_verify {kind args} against the actual design database. Return 1 only on success.",
+        'if {![info exists PINMUX_HIER_PREFIX]} { set PINMUX_HIER_PREFIX "" }',
+        'if {$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]} { append PINMUX_HIER_PREFIX "/" }',
+        f'if {{![info exists PINMUX_PADRING_INST]}} {{ set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}" }}',
+        'if {![llength [info commands pinmux_verify]]} { error "Missing site callback pinmux_verify" }',
+        "proc _pinmux_require {kind args} {",
+        '  if {[pinmux_verify $kind {*}$args] ne "1"} {error "Pinmux check failed: $kind $args"}',
+        "}",
+    ]
+
+    def _quote(arg: str) -> str:
+        if "$" in arg:
+            if any(c in arg for c in '"[]\\\n\r'):
+                raise ValueError(f"Invalid Tcl variable argument: {arg!r}")
+            return f'"{arg}"'
+        if any(c in arg for c in "{}\\\n\r"):
+            raise ValueError(f"Invalid Tcl check argument: {arg!r}")
+        return "{" + arg + "}"
+
+    def check(kind: str, *args: str) -> None:
+        lines.append(f"_pinmux_require {kind} " + " ".join(_quote(arg) for arg in args))
+
+    for p in ir.pads:
+        mod = _cell_module(ir, p.cell_type)
+        if not mod or p.pad_kind == "ANA_DIRECT":
+            continue
+        rel_inst = design.pad_by_name[p.pad_name].padring_inst_rel
+        if p.is_phys_pad and not ir.global_cfg.pg_in_rtl:
+            inst = f"${{PINMUX_HIER_PREFIX}}u_{p.reg_lower}"
+        elif ir.global_cfg.padring_inst:
+            inst = f"${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{rel_inst}"
+        else:
+            inst = f"${{PINMUX_HIER_PREFIX}}{rel_inst}"
+        check("cell", inst, mod)
+        if ir.global_cfg.pkg_style == "wire_bond_staggered" and p.side in _SIDE_INNOVUS:
+            check("row", inst, p.side, p.ring_row, str(p.ring_order))
+        bank = ir.io_banks.get(p.io_bank)
+        if p.is_phys_pad:
+            pc = ir.tech.phys_cells[p.cell_type]
+            if bank:
+                for pin, role in sorted(pc.supply_roles.items()):
+                    check("net", f"{inst}/{pin}", bank.supply_net(role))
+            pins = pc.bank_net_drivers
+        else:
+            cd = ir.tech.io_cells[p.cell_type]
+            if bank:
+                for role, pin in sorted(cd.supply_pins.items()):
+                    check("net", f"{inst}/{pin}", bank.supply_net(role))
+            pins = cd.bank_net_sinks
+        for pin, suffix in sorted(pins.items()):
+            for net in ir.bank_poc_nets_all.get(p.io_bank, []):
+                if net.net_suffix == suffix and net.sink_count:
+                    check("net", f"{inst}/{pin}", net.net_name)
+
+    if ir.global_cfg.pkg_style == "flip_chip":
+        for p in ir.pads:
+            if p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC" or not p.bump_coord:
+                continue
+            coords = [c.strip() for c in p.bump_coord.split(",")]
+            if len(coords) != 2:
+                continue
+            x, y = coords
+            net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
+            check("bump", f"bump_{p.reg_lower}", net_name, x, y)
+
+    lines.append("rename _pinmux_require {}")
+    return "\n".join(lines) + "\n"

@@ -1,0 +1,30 @@
+reg_width: 32
+addr_step: 0x4
+
+pad_reg_fields:
+  - { name: "FUNC_SEL",   bits: "3:0",   sw: "rw", hw: "r", warl_require: "has_mux",          rst_from: "Rst_Func",      bind_enum: true }
+  - { name: "PULL",       bits: "5:4",   sw: "rw", hw: "r", warl_require: "ports.pull_ports", rst_from: "Rst_Pull" }
+  - { name: "DS",         bits: "8:6",   sw: "rw", hw: "r", warl_require: "ports.ds",         rst_from: "Rst_DS" }
+  - { name: "SMT",        bits: "9:9",   sw: "rw", hw: "r", warl_require: "ports.smt",        rst_from: "Rst_SMT" }
+  - { name: "SR",         bits: "10:10", sw: "rw", hw: "r", warl_require: "ports.sr",         rst_from: "Rst_SR" }
+  - { name: "IE_OVR_EN",  bits: "11:11", sw: "rw", hw: "r", warl_require: "ports.ie",         rst_from: "Rst_IE_OvrEn" }
+  - { name: "IE_OVR_VAL", bits: "12:12", sw: "rw", hw: "r", warl_require: "ports.ie",         rst_from: "Rst_IE_OvrVal" }
+  - { name: "OE_OVR_EN",  bits: "13:13", sw: "rw", hw: "r", warl_require: "ports.oe",         rst_from: "Rst_OE_OvrEn" }
+  - { name: "OE_OVR_VAL", bits: "14:14", sw: "rw", hw: "r", warl_require: "ports.oe",         rst_from: "Rst_OE_OvrVal" }
+  - { name: "ANA_EN",     bits: "15:15", sw: "rw", hw: "r", warl_require: "is_mixed_ana",     rst_from: "Rst_Ana_En" }
+  - { name: "SLEEP_MODE", bits: "18:16", sw: "rw", hw: "r", warl_require: "has_sleep",        rst_from: "Sleep_Mode" }
+
+in_mux_reg:
+  base_align: 0x100
+  name_template: "IN_MUX_{signal_upper}"
+  field_name: "SEL"
+
+external_csr_tool:
+  export_format: "systemrdl"
+  omitted_field_policy: "omit"
+  csr_gen_path: ""
+  cpuif: "apb4-flat"
+  targets: "rtl,cheader,html,uvm"
+  command: ""
+  core_cfg_port_pattern: "cfg_{reg_lower}_{field_lower}"
+  csr_hwif_expr: "hwif_out.{reg_lower}.{field_lower}.value"

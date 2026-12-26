@@ -1,0 +1,271 @@
+meta:
+  target: "asic"
+  foundry: "TSMC"
+  process: "28HPC+"
+  version: "1.2"
+
+bump_cell: "BUMP"
+
+side_orient:
+  N: "R180"
+  S: "R0"
+  E: "R90"
+  W: "R270"
+  NW: "R180"
+  NE: "R90"
+  SE: "R0"
+  SW: "R270"
+
+std_cells:
+  ckmux2:
+    module: "CKMUX2D2BWP30P140"
+    ports:
+      i0: "I0"
+      i1: "I1"
+      sel: "S"
+      z: "Z"
+    dont_touch_synth: true
+    size_only_pnr: true
+
+electrical_enums:
+  pull: ["NONE", "PU", "PD", "KEEPER"]
+  slew: ["SLOW", "FAST"]
+
+phys_cells:
+  VDDIO_1V8:
+    module: "PVDD2DGZ_H"
+    kind: "PG"
+    supply_roles: {'VDDPST': 'io_vdd'}
+    supply_pins: ["VDDPST"]
+  VSSIO_1V8:
+    module: "PVSS2DGZ_H"
+    kind: "PG"
+    supply_roles: {'VSSPST': 'io_vss'}
+    supply_pins: ["VSSPST"]
+  VDDCORE:
+    module: "PVDD1DGZ_H"
+    kind: "PG"
+    supply_roles: {'VDD': 'core_vdd'}
+    supply_pins: ["VDD"]
+  VSSCORE:
+    module: "PVSS1DGZ_H"
+    kind: "PG"
+    supply_roles: {'VSS': 'core_vss'}
+    supply_pins: ["VSS"]
+  POC_1V8:
+    module: "PPOC_1V8_H"
+    kind: "POC"
+    supply_roles: {'VDD': 'core_vdd', 'VDDPST': 'io_vdd'}
+    supply_pins: ["VDD", "VDDPST"]
+    bank_net_drivers:
+      POC_OUT: "poc_h"
+  CORNER:
+    module: "PCORNERG_H"
+    kind: "CORNER"
+  BREAKER:
+    module: "PFILLER_BRK"
+    kind: "BREAKER"
+  FILLERS:
+    - "PFILLER20_H"
+    - "PFILLER10_H"
+    - "PFILLER5_H"
+    - "PFILLER1_H"
+
+io_cells:
+  GPIO_1V8_BI:
+    module: "PRDW1216SCDG_H"
+    category: "digital_bi"
+    voltages: ["1.8V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "PRDW1216_1V8"
+    supply_pins:
+      core_vdd: "VDD"
+      core_vss: "VSS"
+      io_vdd: "VDDPST"
+      io_vss: "VSSPST"
+    bank_net_sinks:
+      POC: "poc_h"
+    ports:
+      pad: { name: "PAD" }
+      i: { name: "I", active: "high" }
+      c: { name: "C", active: "high" }
+      oe: { name: "OEN", active: "low" }
+      ie: { name: "IE", active: "high" }
+      smt: { name: "SMT", active: "high" }
+      sr: { name: "SR", active: "high" }
+      ds: { name: "DS", width: 2 }
+      pull_ports: ["PE", "PS"]
+      hold: { name: "RTE", active: "high" }
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        2mA: "2'b00"
+        4mA: "2'b01"
+        8mA: "2'b10"
+        12mA: "2'b11"
+      slew:
+        FAST: "1'b0"
+        SLOW: "1'b1"
+    tie_offs: {}
+
+  I2C_1V8_FS:
+    module: "PRDW_I2C_FS_1V8"
+    category: "digital_bi"
+    voltages: ["1.8V", "3.3V_TOL"]
+    fail_safe: true
+    native_od: true
+    ibis_model: "PRDW_I2C_FS"
+    supply_pins:
+      core_vdd: "VDD"
+      core_vss: "VSS"
+      io_vdd: "VDDPST"
+      io_vss: "VSSPST"
+    bank_net_sinks:
+      POC: "poc_h"
+    ports:
+      pad: { name: "PAD" }
+      i: { name: "I", active: "high" }
+      c: { name: "C", active: "high" }
+      oe: { name: "OE", active: "high" }
+      ie: { name: "IE", active: "high" }
+      od: { name: "OD", active: "high" }
+      ds: { name: "DS", width: 1 }
+      pull_ports: ["PU", "PD"]
+    encode:
+      pull:
+        NONE: "2'b00"
+        PU: "2'b10"
+        PD: "2'b01"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  DIN_1V8:
+    module: "PDIN_1V8_H"
+    category: "digital_in"
+    voltages: ["1.8V"]
+    fail_safe: true
+    native_od: false
+    ibis_model: "PDIN_1V8"
+    supply_pins:
+      core_vdd: "VDD"
+      core_vss: "VSS"
+      io_vdd: "VDDPST"
+      io_vss: "VSSPST"
+    bank_net_sinks:
+      POC: "poc_h"
+    ports:
+      pad: { name: "PAD" }
+      c: { name: "C", active: "high" }
+      ie: { name: "IE", active: "high" }
+      smt: { name: "SMT", active: "high" }
+      pull_ports: ["PE", "PS"]
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds: {}
+    tie_offs: {}
+
+  GPIO_ANA_SW_1V8:
+    module: "PANA_SW_1V8"
+    category: "mixed_ana"
+    voltages: ["1.8V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "PANA_SW_1V8"
+    supply_pins:
+      core_vdd: "VDD"
+      core_vss: "VSS"
+      io_vdd: "AVDD18"
+      io_vss: "AVSS"
+    bank_net_sinks:
+      POC: "poc_h"
+    analog:
+      aio_port: "AIO"
+      sw_en_port:
+        name: "ANA_EN"
+        active: "high"
+      force_dig_off: ["ie", "oe", "pull", "keeper"]
+    ports:
+      pad: { name: "PAD" }
+      i: { name: "I", active: "high" }
+      c: { name: "C", active: "high" }
+      oe: { name: "OEN", active: "low" }
+      ie: { name: "IE", active: "high" }
+      ds: { name: "DS", width: 1 }
+      pull_ports: ["PE", "PS"]
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  GPIO_ANA_TAP_1V8:
+    module: "PANA_TAP_1V8"
+    category: "mixed_ana"
+    voltages: ["1.8V"]
+    fail_safe: false
+    native_od: false
+    ibis_model: "PANA_TAP_1V8"
+    supply_pins:
+      core_vdd: "VDD"
+      core_vss: "VSS"
+      io_vdd: "AVDD18"
+      io_vss: "AVSS"
+    bank_net_sinks:
+      POC: "poc_h"
+    analog:
+      aio_port: "AIO"
+      sw_en_port: null
+      force_dig_off: ["ie", "oe", "pull", "keeper"]
+    ports:
+      pad: { name: "PAD" }
+      i: { name: "I", active: "high" }
+      c: { name: "C", active: "high" }
+      oe: { name: "OEN", active: "low" }
+      ie: { name: "IE", active: "high" }
+      ds: { name: "DS", width: 1 }
+      pull_ports: ["PE", "PS"]
+    encode:
+      pull:
+        NONE: "2'b00"
+        PD: "2'b10"
+        PU: "2'b11"
+      ds:
+        4mA: "1'b0"
+        8mA: "1'b1"
+    tie_offs: {}
+
+  PAD_ANA_ONLY_1V8:
+    module: "PANALOG_ESD_1V8"
+    category: "ana_cell"
+    voltages: ["1.8V", "3.3V"]
+    supply_pins:
+      io_vdd: "AVDD18"
+      io_vss: "AVSS"
+    analog:
+      aio_port: "AIO"
+    ports:
+      pad: { name: "PAD" }
+    encode: {}
+    tie_offs: {}
+
+  HARD_MACRO_BYPASS:
+    module: null
+    category: "ana_direct"
+    voltages: ["ANY"]
+    ports:
+      pad: { name: "PAD" }
+    encode: {}
+    tie_offs: {}

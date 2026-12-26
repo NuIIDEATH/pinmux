@@ -1,0 +1,372 @@
+"""Verification emitter: formal connectivity CSVs and smoke testbench."""
+
+from __future__ import annotations
+
+import csv
+import io
+from pathlib import Path
+
+from ..elaborator import ElaboratedDesign, ensure_elaborated
+from ..ir import PinmuxIR
+from ..utils import extract_expr_identifiers, make_header, write_text_file
+from .manifest import _ip_ports_for_signal
+
+
+def _format_ip_port(ir: PinmuxIR, sig_name: str) -> str:
+    attr = ir.signal_attrs.get(sig_name)
+    if not attr:
+        return sig_name
+    return ";".join(_ip_ports_for_signal(sig_name, attr.dir, attr.port_style))
+
+
+def emit_verify(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> dict[str, object]:
+    """Emit formal connectivity CSVs, safety assertions, and tb_pinmux_smoke.sv under out/verify/."""
+    design = ensure_elaborated(target)
+    ir = design.ir
+    out_root = Path(out_dir)
+
+    func_rel = design.symbols.artifact_paths["verify:formal_func"]
+    write_text_file(out_root / func_rel, _emit_formal_func_csv(ir))
+
+    dft_csvs: dict[str, str] = {}
+    for m in ir.get_dft_modes_sorted():
+        rel = design.symbols.artifact_paths[f"verify:formal_dft:{m.mode_name}"]
+        write_text_file(out_root / rel, _emit_formal_dft_csv(ir, m.mode_name))
+        dft_csvs[m.mode_name] = rel
+
+    assert_rel = design.symbols.artifact_paths["verify:safety_assertions"]
+    write_text_file(out_root / assert_rel, _emit_safety_assertions(design, ir))
+
+    tb_rel = design.symbols.artifact_paths["verify:smoke_tb"]
+    write_text_file(out_root / tb_rel, _emit_smoke_tb(ir))
+
+    return {
+        "formal_func": func_rel,
+        "formal_dft": dft_csvs,
+        "safety_assertions": assert_rel,
+        "smoke_tb": tb_rel,
+    }
+
+
+def _emit_formal_func_csv(ir: PinmuxIR) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(
+        [
+            "Pad_Name",
+            "Pad_Kind",
+            "Domain",
+            "Func_Idx",
+            "Signal_Name",
+            "Dir",
+            "IP_Port",
+            "Idle_Val",
+            "Has_Mux",
+            "In_Mux_Mode",
+            "In_Mux_Reg",
+            "In_Mux_Sel_Idx",
+            "Is_OD",
+            "Native_OD",
+            "Is_Clock",
+        ]
+    )
+    for p in ir.pads:
+        if not p.is_signal_pad:
+            continue
+        cd = ir.tech.io_cells.get(p.cell_type)
+        native_od = bool(cd and cd.native_od)
+        for f_idx, sig_name in p.active_func_entries:
+            if sig_name == "RSVD":
+                continue
+            attr = ir.signal_attrs.get(sig_name)
+            if not attr:
+                continue
+            im = ir.in_muxes.get(sig_name)
+            sel_idx = ""
+            if im and im.multi_src_mode == "REG_SEL":
+                src = next((s for s in im.sources if s.pad_name == p.pad_name and s.func_idx == f_idx), None)
+                if src is not None:
+                    sel_idx = str(src.sel_idx)
+            w.writerow(
+                [
+                    p.pad_name,
+                    p.pad_kind,
+                    p.power_domain,
+                    f_idx,
+                    sig_name,
+                    attr.dir,
+                    _format_ip_port(ir, sig_name),
+                    "" if attr.idle_val is None else attr.idle_val,
+                    str(p.has_mux).lower(),
+                    im.multi_src_mode if im else "",
+                    im.reg_name if (im and im.multi_src_mode == "REG_SEL") else "",
+                    sel_idx,
+                    str(attr.is_od).lower(),
+                    str(native_od).lower(),
+                    str(attr.is_clock).lower(),
+                ]
+            )
+    return buf.getvalue()
+
+
+def _emit_formal_dft_csv(ir: PinmuxIR, mode_name: str) -> str:
+    buf = io.StringIO()
+    w = csv.writer(buf, lineterminator="\n")
+    w.writerow(
+        [
+            "Mode_Name",
+            "Enable_Expr",
+            "Force_Ana_Off",
+            "Pad_Name",
+            "Pad_Kind",
+            "Domain",
+            "Dft_Role",
+            "Dft_Sig",
+            "Attr_Override",
+            "Unused_Policy",
+        ]
+    )
+    mode = next((m for m in ir.dft_modes if m.mode_name == mode_name), None)
+    policy = mode.unused_pad_policy if mode else ""
+    enable_expr = mode.enable_expr if mode else ""
+    force_ana_off = "Y" if (mode and mode.force_ana_off) else "N"
+    for p in ir.pads:
+        if not p.is_signal_pad:
+            continue
+        dm = next((d for d in p.dft_mappings if d.mode_name == mode_name), None)
+        if dm:
+            ov_str = ";".join(f"{k}={v}" for k, v in sorted(dm.attr_override.items()))
+            w.writerow(
+                [
+                    mode_name,
+                    enable_expr,
+                    force_ana_off,
+                    p.pad_name,
+                    p.pad_kind,
+                    p.power_domain,
+                    dm.dft_role,
+                    dm.dft_sig,
+                    ov_str,
+                    "",
+                ]
+            )
+        else:
+            mode_entry_dm = next((d for d in p.dft_mappings if d.dft_role == "MODE_ENTRY"), None)
+            if mode_entry_dm is not None:
+                w.writerow(
+                    [
+                        mode_name,
+                        enable_expr,
+                        force_ana_off,
+                        p.pad_name,
+                        p.pad_kind,
+                        p.power_domain,
+                        "MODE_ENTRY",
+                        mode_entry_dm.dft_sig,
+                        "",
+                        "",
+                    ]
+                )
+            else:
+                w.writerow(
+                    [
+                        mode_name,
+                        enable_expr,
+                        force_ana_off,
+                        p.pad_name,
+                        p.pad_kind,
+                        p.power_domain,
+                        "UNUSED",
+                        "",
+                        "",
+                        policy,
+                    ]
+                )
+    return buf.getvalue()
+
+
+def _emit_safety_assertions(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
+    """Emit FORMAL/simulation-compatible S1-S4 hardware safety invariant checker."""
+    ir = ir if ir is not None else design.ir
+    hdr = make_header(
+        ir.spec_sha256,
+        style="slash",
+        extra_lines=[
+            "Hardware safety invariants checker (S1-S4; FORMAL & iverilog compatible)",
+            "S1-S3 always apply. S4 requires rtl_mux arbitration.",
+        ],
+    )
+    modes = ir.get_dft_modes_sorted()
+    en_idents = list(design.symbols.dft_enable_idents)
+
+    sig_pads = [p for p in ir.pads if p.is_signal_pad]
+    ports: list[str] = []
+    used_ports: set[str] = set()
+    for ident in en_idents:
+        ports.append(f"  input  logic       {ident},")
+    for p in sig_pads:
+        pl = p.reg_lower
+        rp = design.pad_by_name[p.pad_name]
+        ports.append(f"  input  logic       {pl}_core_ie,")
+        ports.append(f"  input  logic       {pl}_pad_ie,")
+        ports.append(f"  input  logic       {pl}_pad_oe,")
+        ports.append(f"  input  logic       {pl}_pad_od_en,")
+        ports.append(f"  input  logic       {pl}_pad_virt_od_en,")
+        ports.append(f"  input  logic       {pl}_pad_ana_en,")
+        ports.append(f"  input  logic [1:0] {pl}_pad_pull,")
+        ports.append(f"  input  logic       {pl}_core_in_iso,")
+        if rp.has_hw_hold:
+            ports.append(f"  input  logic       {pl}_pad_hold_en,")
+        if rp.needs_soft_ret:
+            ports.append(f"  input  logic       {pl}_soft_hold_en,")
+
+    if ports:
+        ports[-1] = ports[-1].rstrip(",")
+
+    # Higher-priority OE0_IE0_* modes that must unconditionally penetrate hold/retention
+    # Only assert S4 for an OE0_IE0_* mode when not masked by a higher-priority FUNC_HOLD mode.
+    s4_modes_exprs: list[str] = []
+    for idx, m in enumerate(modes):
+        if m.unused_pad_policy in ("OE0_IE0_PULL_NONE", "OE0_IE0_KEEP_PULL"):
+            higher_blockers = [
+                f"!({hm.enable_expr})"
+                for hm in modes[:idx]
+                if hm.unused_pad_policy not in ("OE0_IE0_PULL_NONE", "OE0_IE0_KEEP_PULL")
+            ]
+            if higher_blockers:
+                s4_modes_exprs.append(f"(({m.enable_expr}) && {' && '.join(higher_blockers)})")
+            else:
+                s4_modes_exprs.append(f"({m.enable_expr})")
+    s4_expr = " || ".join(s4_modes_exprs)
+
+    body: list[str] = [
+        "`ifdef FORMAL",
+        "  `define PM_ASSERT(cond, msg) assert (cond)",
+        "`else",
+        '  `define PM_ASSERT(cond, msg) if (!(cond)) $fatal(1, "[PINMUX_INV_FAIL] %s", msg)',
+        "`endif",
+        "",
+    ]
+
+    check_task_names: list[str] = []
+    for p in sig_pads:
+        pl = p.reg_lower
+        rp = design.pad_by_name[p.pad_name]
+        has_hw_hold = rp.has_hw_hold
+        has_soft_ret = rp.needs_soft_ret
+        is_mode_entry = any(dm.dft_role == "MODE_ENTRY" for dm in p.dft_mappings)
+        check_task_names.append(f"check_{pl}")
+        body.append("`ifdef FORMAL")
+        body.append(f"  always_comb begin : chk_{pl}")
+        body.append("`else")
+        body.append(f"  task automatic check_{pl}();")
+        body.append("`endif")
+        # S1: core wants IE=1, bypass turned physical IE=0 -> core_in_iso must be 1
+        body.append(f"    if ({pl}_core_ie && !{pl}_pad_ie) begin")
+        body.append(
+            f'      `PM_ASSERT({pl}_core_in_iso === 1\'b1, "S1 violation on {p.pad_name}: pad_ie=0 without core_in_iso=1");'
+        )
+        body.append("    end")
+        used_ports.update({f"{pl}_core_ie", f"{pl}_pad_ie", f"{pl}_core_in_iso"})
+        # S2: analog anti-shoot-through interlock
+        body.append(f"    if ({pl}_pad_ana_en) begin")
+        body.append(
+            f"      `PM_ASSERT(!{pl}_pad_ie && !{pl}_pad_oe && ({pl}_pad_pull == 2'd0) && "
+            f"!{pl}_pad_od_en && !{pl}_pad_virt_od_en && {pl}_core_in_iso, "
+            f'"S2 violation on {p.pad_name}: analog interlock breached");'
+        )
+        body.append("    end")
+        used_ports.update(
+            {f"{pl}_pad_ana_en", f"{pl}_pad_oe", f"{pl}_pad_pull", f"{pl}_pad_od_en", f"{pl}_pad_virt_od_en"}
+        )
+        # S3: MODE_ENTRY never self-locks in any DFT mode
+        if is_mode_entry:
+            body.append(
+                f"      `PM_ASSERT({pl}_pad_ie === 1'b1 && {pl}_pad_oe === 1'b0 && {pl}_pad_ana_en === 1'b0, "
+                f'"S3 violation on {p.pad_name}: MODE_ENTRY self-locked");'
+            )
+        # S4: OE0_IE0_* DFT modes penetrate hw/soft hold
+        if ir.global_cfg.dft_bypass_gen != "port_hook" and s4_expr and (has_hw_hold or has_soft_ret):
+            body.append(f"    if ({s4_expr}) begin")
+            used_ports.update(extract_expr_identifiers(s4_expr))
+            if has_hw_hold:
+                body.append(
+                    f'      `PM_ASSERT({pl}_pad_hold_en === 1\'b0, "S4 violation on {p.pad_name}: pad_hold_en active in OE0_IE0 DFT");'
+                )
+                used_ports.add(f"{pl}_pad_hold_en")
+            if has_soft_ret:
+                body.append(
+                    f'      `PM_ASSERT({pl}_soft_hold_en === 1\'b0, "S4 violation on {p.pad_name}: soft_hold_en active in OE0_IE0 DFT");'
+                )
+                used_ports.add(f"{pl}_soft_hold_en")
+            body.append("    end")
+        body.append("`ifdef FORMAL")
+        body.append("  end")
+        body.append("`else")
+        body.append("  endtask")
+        body.append("`endif")
+        body.append("")
+
+    if check_task_names:
+        body.append("`ifndef FORMAL")
+        body.append("  task automatic check_all();")
+        for tname in check_task_names:
+            body.append(f"    {tname}();")
+        body.append("  endtask")
+        body.append("`endif")
+        body.append("")
+
+    # Fold any unreferenced input ports into _unused_ok for zero Verilator UNUSEDSIGNAL
+    unused: list[str] = []
+    for ident in en_idents:
+        if ident not in used_ports:
+            unused.append(ident)
+    for p in sig_pads:
+        pl = p.reg_lower
+        rp = design.pad_by_name[p.pad_name]
+        if rp.has_hw_hold and f"{pl}_pad_hold_en" not in used_ports:
+            unused.append(f"{pl}_pad_hold_en")
+        if rp.needs_soft_ret and f"{pl}_soft_hold_en" not in used_ports:
+            unused.append(f"{pl}_soft_hold_en")
+    if unused:
+        body.append("  logic _unused_ok;")
+        body.append(f"  assign _unused_ok = &{{1'b0, {', '.join(unused)}}};")
+        body.append("")
+
+    body.append("`undef PM_ASSERT")
+
+    port_block = "\n".join(ports)
+    return f"""{hdr}
+module pinmux_safety_assertions (
+{port_block}
+);
+
+{chr(10).join(body)}
+
+endmodule : pinmux_safety_assertions
+"""
+
+
+def _emit_smoke_tb(ir: PinmuxIR) -> str:
+    hdr = make_header(ir.spec_sha256, style="slash", extra_lines=["Smoke testbench skeleton"])
+    dom_insts = "\n".join(
+        f"  // Instantiate {d.core_module} and {d.dft_bypass_module} here (pads={d.pad_count})" for d in ir.domains
+    )
+    return f"""{hdr}
+`timescale 1ns/1ps
+
+module tb_pinmux_smoke;
+
+{dom_insts}
+  // Instantiate padring_{ir.tech.target} with behavioral pull/tri-state models
+
+  initial begin
+    $display("[pinmux_smoke] Chip={ir.global_cfg.chip_name} target={ir.tech.target} pads={len(ir.pads)}");
+    // TODO: toggle FUNC_SEL, verify Idle_Val qualification gating, and test DFT bypass priorities
+    #10;
+    $display("[pinmux_smoke] SKIP: no DUT or checks connected");
+    $finish;
+  end
+
+endmodule : tb_pinmux_smoke
+"""

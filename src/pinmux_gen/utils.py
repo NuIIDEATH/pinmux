@@ -1,0 +1,593 @@
+"""Utility helpers for pinmux_gen."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import re
+import zipfile
+from datetime import datetime
+from pathlib import Path
+from typing import Any, Literal
+
+from . import __version__
+
+CommentStyle = Literal["slash", "hash"]
+
+_SV_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_])(?:\d*'[sS]?[bBdDhHoO][0-9a-fA-FxXzZ_?]+|'[01xXzZ])(?![A-Za-z0-9_])")
+_STRICT_SV_INT_RE = re.compile(r"^\d*'[sS]?([bBdDhHoO])([0-9a-fA-F_]+)$")
+_IDENT_RE = re.compile(r"\b[A-Za-z_][A-Za-z0-9_]*\b")
+_STRICT_SV_IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+_EXPR_TOK_RE = re.compile(r"[~!]|\(|\)|[A-Za-z_][A-Za-z0-9_]*|[0-9]+|[^\s~!\(\)A-Za-z0-9_]+")
+_SV_EXPR_KEYWORDS = frozenset(
+    {
+        "and",
+        "or",
+        "not",
+        "begin",
+        "end",
+        "if",
+        "else",
+        "case",
+        "endcase",
+        "default",
+        "logic",
+        "wire",
+        "reg",
+        "input",
+        "output",
+        "inout",
+        "assign",
+        "module",
+        "endmodule",
+    }
+)
+
+SV_KEYWORDS = _SV_EXPR_KEYWORDS | frozenset(
+    {
+        "always",
+        "always_comb",
+        "always_ff",
+        "always_latch",
+        "assert",
+        "automatic",
+        "bit",
+        "buf",
+        "byte",
+        "cell",
+        "chandle",
+        "class",
+        "clocking",
+        "config",
+        "const",
+        "design",
+        "disable",
+        "do",
+        "edge",
+        "endclass",
+        "endfunction",
+        "endgenerate",
+        "endinterface",
+        "endpackage",
+        "endtask",
+        "enum",
+        "event",
+        "export",
+        "extern",
+        "final",
+        "for",
+        "force",
+        "forever",
+        "fork",
+        "function",
+        "generate",
+        "genvar",
+        "global",
+        "import",
+        "initial",
+        "instance",
+        "int",
+        "integer",
+        "interface",
+        "join",
+        "library",
+        "local",
+        "localparam",
+        "longint",
+        "modport",
+        "nand",
+        "negedge",
+        "new",
+        "nor",
+        "null",
+        "package",
+        "packed",
+        "parameter",
+        "posedge",
+        "priority",
+        "property",
+        "protected",
+        "pulldown",
+        "pullup",
+        "real",
+        "realtime",
+        "ref",
+        "release",
+        "repeat",
+        "return",
+        "sequence",
+        "shortint",
+        "shortreal",
+        "signed",
+        "soft",
+        "static",
+        "string",
+        "strong",
+        "struct",
+        "supply0",
+        "supply1",
+        "table",
+        "task",
+        "time",
+        "tran",
+        "tri",
+        "tri0",
+        "tri1",
+        "typedef",
+        "union",
+        "unique",
+        "unsigned",
+        "var",
+        "virtual",
+        "void",
+        "wait",
+        "weak",
+        "while",
+        "xnor",
+        "xor",
+    }
+)
+
+RDL_KEYWORDS = frozenset(
+    {
+        "abstract",
+        "accesstype",
+        "addressingtype",
+        "addrmap",
+        "alias",
+        "all",
+        "bit",
+        "boolean",
+        "bothedge",
+        "compact",
+        "component",
+        "componentwidth",
+        "constraint",
+        "default",
+        "encode",
+        "enum",
+        "external",
+        "false",
+        "field",
+        "fullalign",
+        "hw",
+        "inside",
+        "internal",
+        "level",
+        "longint",
+        "mem",
+        "na",
+        "negedge",
+        "nonsticky",
+        "number",
+        "onreadtype",
+        "onwritetype",
+        "posedge",
+        "property",
+        "r",
+        "rclr",
+        "ref",
+        "reg",
+        "regalign",
+        "regfile",
+        "rset",
+        "ruser",
+        "rw",
+        "rw1",
+        "signal",
+        "string",
+        "struct",
+        "sw",
+        "this",
+        "true",
+        "type",
+        "unsigned",
+        "w",
+        "w1",
+        "woclr",
+        "woset",
+        "wot",
+        "wr",
+        "wuser",
+        "wzc",
+        "wzs",
+        "wzt",
+    }
+)
+
+_FIXED_XLSX_DT = (2026, 1, 1, 0, 0, 0)
+_FIXED_XLSX_DATETIME = datetime(2026, 1, 1, 0, 0, 0)
+_FIXED_XLSX_ISO = "2026-01-01T00:00:00Z"
+_CORE_XML_TS_RE = re.compile(rb"(<dcterms:(?:created|modified)\b[^>]*>)[^<]*(</dcterms:(?:created|modified)>)")
+
+
+def sha256_file(path: Path | str) -> str:
+    """Compute SHA-256 hex digest of a file."""
+    h = hashlib.sha256()
+    with Path(path).open("rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def make_header(
+    spec_sha256: str,
+    style: CommentStyle = "slash",
+    extra_lines: list[str] | None = None,
+) -> str:
+    """Build deterministic generated-file header banner."""
+    prefix = "//" if style == "slash" else "#"
+    lines = [
+        f"{prefix} AUTO-GENERATED by pinmux_gen v{__version__} - DO NOT EDIT MANUALLY",
+        f"{prefix} Spec SHA256: {spec_sha256}",
+    ]
+    if extra_lines:
+        for line in extra_lines:
+            lines.append(f"{prefix} {line}")
+    return "\n".join(lines) + "\n"
+
+
+def to_sv_ident(raw: str) -> str:
+    """Sanitize a signal or pad name into a valid lowercase SV/RDL identifier."""
+    s = raw.strip().replace("[", "_").replace("]", "").replace("-", "_").replace(".", "_")
+    s = re.sub(r"[^A-Za-z0-9_]", "_", s)
+    s = re.sub(r"_+", "_", s).strip("_")
+    if not s:
+        return "sig"
+    if s[0].isdigit():
+        s = f"s_{s}"
+    return s.lower()
+
+
+def to_upper_ident(raw: str) -> str:
+    """Sanitize a signal or pad name into an uppercase identifier."""
+    return to_sv_ident(raw).upper()
+
+
+def escape_rdl_ident(name: str, suffix: str = "_E") -> str:
+    """Escape a SystemRDL 2.0 identifier if it collides with a reserved keyword."""
+    if name.lower() in RDL_KEYWORDS:
+        return f"{name}{suffix}"
+    return name
+
+
+def is_valid_sv_ident(name: str) -> bool:
+    """Return True if name is a valid SV/RDL identifier and not a reserved keyword."""
+    if not name or not _STRICT_SV_IDENT_RE.match(name):
+        return False
+    low = name.lower()
+    return low not in SV_KEYWORDS and low not in RDL_KEYWORDS
+
+
+def extract_expr_identifiers(expr: str) -> list[str]:
+    """Extract unique SV identifiers from a boolean expression in appearance order."""
+    if not expr or not expr.strip():
+        return []
+    cleaned = _SV_LITERAL_RE.sub(" ", expr)
+    seen: set[str] = set()
+    out: list[str] = []
+    for tok in _IDENT_RE.findall(cleaned):
+        if tok.lower() in SV_KEYWORDS:
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def extract_expr_polarities(expr: str) -> dict[str, set[int]]:
+    """Extract appearance polarities per identifier, tracking nested negated parentheses."""
+    if not expr or not expr.strip():
+        return {}
+    cleaned = _SV_LITERAL_RE.sub(" ", expr)
+    out: dict[str, set[int]] = {}
+    paren_stack: list[bool] = []
+    cur_neg = False
+    pending_neg = False
+    for tok in _EXPR_TOK_RE.findall(cleaned):
+        if tok in ("~", "!"):
+            pending_neg = not pending_neg
+        elif tok == "(":
+            paren_stack.append(pending_neg)
+            cur_neg ^= pending_neg
+            pending_neg = False
+        elif tok == ")":
+            if paren_stack:
+                cur_neg ^= paren_stack.pop()
+            pending_neg = False
+        elif _STRICT_SV_IDENT_RE.match(tok):
+            if tok.lower() not in SV_KEYWORDS:
+                eff_neg = cur_neg ^ pending_neg
+                out.setdefault(tok, set()).add(0 if eff_neg else 1)
+            pending_neg = False
+        else:
+            pending_neg = False
+    return out
+
+
+_BOOL_EXPR_TOK_RE = re.compile(
+    r"\s*(?:"
+    r"(&&|\|\||[()~!&|^])"
+    r"|(\d*'[sS]?[bBdDhHoO][0-9a-fA-F_]+|'[01])"
+    r"|([01]\b)"
+    r"|([A-Za-z_][A-Za-z0-9_]*)"
+    r"|(\S)"
+    r")"
+)
+
+
+def eval_bool_expr(expr: str, values: dict[str, int]) -> bool | None:
+    """Safely evaluate a boolean SV expression using a recursive-descent parser (no eval()).
+
+    Returns True/False on success, or None if unsupported syntax or missing identifier is encountered.
+    """
+    if not expr or not expr.strip():
+        return None
+    tokens: list[tuple[str, str]] = []
+    pos = 0
+    n = len(expr)
+    while pos < n:
+        m = _BOOL_EXPR_TOK_RE.match(expr, pos)
+        if not m:
+            break
+        pos = m.end()
+        op, sv_lit, bit_lit, ident, unknown = m.groups()
+        if unknown is not None:
+            return None
+        if op is not None:
+            tokens.append(("OP", op))
+        elif sv_lit is not None:
+            if sv_lit == "'0":
+                tokens.append(("LIT", "0"))
+            elif sv_lit == "'1":
+                tokens.append(("LIT", "1"))
+            else:
+                try:
+                    tokens.append(("LIT", "1" if parse_int_auto(sv_lit) != 0 else "0"))
+                except ValueError:
+                    return None
+        elif bit_lit is not None:
+            tokens.append(("LIT", bit_lit))
+        elif ident is not None:
+            if ident.lower() in SV_KEYWORDS:
+                return None
+            tokens.append(("IDENT", ident))
+    if not tokens:
+        return None
+
+    idx = 0
+    total = len(tokens)
+
+    def _parse_log_or() -> bool | None:
+        nonlocal idx
+        left = _parse_log_and()
+        if left is None:
+            return None
+        while idx < total and tokens[idx] == ("OP", "||"):
+            idx += 1
+            right = _parse_log_and()
+            if right is None:
+                return None
+            left = left or right
+        return left
+
+    def _parse_log_and() -> bool | None:
+        nonlocal idx
+        left = _parse_bit_or()
+        if left is None:
+            return None
+        while idx < total and tokens[idx] == ("OP", "&&"):
+            idx += 1
+            right = _parse_bit_or()
+            if right is None:
+                return None
+            left = left and right
+        return left
+
+    def _parse_bit_or() -> bool | None:
+        nonlocal idx
+        left = _parse_bit_xor()
+        if left is None:
+            return None
+        while idx < total and tokens[idx] == ("OP", "|"):
+            idx += 1
+            right = _parse_bit_xor()
+            if right is None:
+                return None
+            left = left or right
+        return left
+
+    def _parse_bit_xor() -> bool | None:
+        nonlocal idx
+        left = _parse_bit_and()
+        if left is None:
+            return None
+        while idx < total and tokens[idx] == ("OP", "^"):
+            idx += 1
+            right = _parse_bit_and()
+            if right is None:
+                return None
+            left = left != right
+        return left
+
+    def _parse_bit_and() -> bool | None:
+        nonlocal idx
+        left = _parse_unary()
+        if left is None:
+            return None
+        while idx < total and tokens[idx] == ("OP", "&"):
+            idx += 1
+            right = _parse_unary()
+            if right is None:
+                return None
+            left = left and right
+        return left
+
+    def _parse_unary() -> bool | None:
+        nonlocal idx
+        if idx < total and tokens[idx][0] == "OP" and tokens[idx][1] in ("~", "!"):
+            idx += 1
+            val = _parse_unary()
+            return None if val is None else (not val)
+        return _parse_primary()
+
+    def _parse_primary() -> bool | None:
+        nonlocal idx
+        if idx >= total:
+            return None
+        kind, text = tokens[idx]
+        if kind == "OP" and text == "(":
+            idx += 1
+            val = _parse_log_or()
+            if val is None or idx >= total or tokens[idx] != ("OP", ")"):
+                return None
+            idx += 1
+            return val
+        if kind == "LIT":
+            idx += 1
+            return text == "1"
+        if kind == "IDENT":
+            idx += 1
+            if text not in values:
+                return None
+            return bool(values[text])
+        return None
+
+    result = _parse_log_or()
+    if result is None or idx != total:
+        return None
+    return result
+
+
+def signal_to_port_base(signal_name: str) -> str:
+    """Convert logical signal name like 'GPIO0[0]' to 'pin_gpio0_0'."""
+    return f"pin_{to_sv_ident(signal_name)}"
+
+
+def ceil_log2(n: int) -> int:
+    """Return minimum bit width needed to represent n distinct values (exact integer)."""
+    return 1 if n <= 1 else (n - 1).bit_length()
+
+
+def align_up(value: int, align: int) -> int:
+    """Round value up to the next multiple of align."""
+    if align <= 0:
+        return value
+    rem = value % align
+    return value if rem == 0 else value + (align - rem)
+
+
+def parse_int_auto(val: object, default: int = 0) -> int:
+    """Parse hex/bin/oct/SV-literal/decimal integers safely (supports leading zeros like '08')."""
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return int(val)
+    if isinstance(val, int):
+        return val
+    if isinstance(val, float):
+        return int(val)
+    s = str(val).strip()
+    if not s or s == "-":
+        return default
+    low = s.lower()
+    if "'" in s:
+        m_sv = _STRICT_SV_INT_RE.match(s)
+        if not m_sv:
+            raise ValueError(f"Malformed SV integer literal '{s}'")
+        base_map = {"b": 2, "o": 8, "d": 10, "h": 16}
+        return int(m_sv.group(2).replace("_", ""), base_map[m_sv.group(1).lower()])
+    if low.startswith(("0x", "-0x", "+0x", "0b", "-0b", "+0b", "0o", "-0o", "+0o")):
+        return int(s, 0)
+    return int(s, 10)
+
+
+def parse_bool(val: object, default: bool = False) -> bool:
+    """Parse boolean strings commonly used in Excel/YAML."""
+    if val is None or val == "":
+        return default
+    if isinstance(val, bool):
+        return val
+    s = str(val).strip().lower()
+    if s in ("true", "1", "yes", "y"):
+        return True
+    if s in ("false", "0", "no", "n"):
+        return False
+    return default
+
+
+def parse_bit_range(bits: str) -> tuple[int, int]:
+    """Parse '3:0' or '9:9' or '9' into (msb, lsb)."""
+    s = bits.strip().strip("[]")
+    if ":" in s:
+        hi, lo = s.split(":", 1)
+        return int(hi.strip()), int(lo.strip())
+    idx = int(s)
+    return idx, idx
+
+
+def sv_bit_width(literal: str) -> int:
+    """Extract bit width from a Verilog literal like \"2'b10\"."""
+    s = literal.strip()
+    if "'" in s:
+        w = s.split("'", 1)[0].strip()
+        if w.isdigit():
+            return int(w)
+    return 1
+
+
+def write_text_file(path: Path, content: str) -> None:
+    """Create parent dirs and write UTF-8 text with LF newlines."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8", newline="\n")
+
+
+def normalize_xlsx_timestamps(path: Path) -> None:
+    """Rewrite all ZIP entry timestamps and metadata in an .xlsx for byte-level determinism."""
+    raw = path.read_bytes()
+    buf = io.BytesIO()
+    with (
+        zipfile.ZipFile(io.BytesIO(raw), "r") as zin,
+        zipfile.ZipFile(buf, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zout,
+    ):
+        for info in sorted(zin.infolist(), key=lambda x: x.filename):
+            data = zin.read(info.filename)
+            if info.filename == "docProps/core.xml":
+                data = _CORE_XML_TS_RE.sub(
+                    rb"\g<1>" + _FIXED_XLSX_ISO.encode("ascii") + rb"\g<2>",
+                    data,
+                )
+            new_info = zipfile.ZipInfo(filename=info.filename, date_time=_FIXED_XLSX_DT)
+            new_info.compress_type = zipfile.ZIP_DEFLATED
+            new_info.external_attr = 0o644 << 16
+            zout.writestr(new_info, data)
+    path.write_bytes(buf.getvalue())
+
+
+def save_workbook_deterministic(wb: Any, path: Path) -> None:
+    """Save an openpyxl Workbook with fixed timestamps for byte-identical SHA256."""
+    wb.properties.created = _FIXED_XLSX_DATETIME
+    wb.properties.modified = _FIXED_XLSX_DATETIME
+    path.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(path)
+    normalize_xlsx_timestamps(path)
