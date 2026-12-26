@@ -3,39 +3,39 @@
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![Python 3.10+](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
 
-`pinmux_gen` 是一款面向 SoC 芯片设计的 **Pinmux 编译器**。它以单一真值源（7-Sheet Excel 规格表 + 工艺 IO 库 YAML）为输入，经过静态 Spec Linter 门禁检查后，确定性地生成覆盖芯片前后端、验证、封装与硬件团队的全部下游交付产物。
+`pinmux_gen` is a standalone **Pinmux Compiler** for SoC top-level and subsystem integration. Driven by a single source of truth (a 7-sheet Excel specification + foundry IO library YAML), it runs static Spec Linter signoff checks and deterministically generates downstream deliverables across RTL, CSR, PnR, STA, low-power UPF, verification, packaging, and PCB workflows.
 
 ---
 
-## 1.2.1 升级注意事项
+## v1.2.1 Integration Notes
 
-请按 [集成说明](INTEGRATION.md) 将 `pinmux_ret_aon` 接在隔离与 padring 之间，并为需要隔离的域提供独立的 `pmu_save_<domain>`。自定义物理工艺库须为供电脚声明 `supply_roles`。交错双排、POC 接线与实际数据库核对见同一文档。
+Follow the [Integration Guide](INTEGRATION.md) to place `pinmux_ret_aon` between domain-exit isolation and the padring, and provide an independent `pmu_save_<domain>` control for each switchable domain. Custom physical library definitions must declare `supply_roles` for every power/ground pin. Staggered dual-row placement, POC hookup, and Innovus database verification callbacks are documented in the same guide.
 
-本次交付的 ASIC 产物位于 `out/`，FPGA 产物位于 `out-fpga/`。示例命令可使用其他独立目录。生成器记录输入及产物摘要，拒绝覆盖本地修改的受管文件。旧版审计及修复记录见 [AUDIT.md](AUDIT.md)。
+The generator records input, source, and artifact digests, and refuses to overwrite locally modified managed files. See [AUDIT.md](AUDIT.md) for the full design audit and v1.2.1 remediation record.
 
-## 核心特性
+## Key Features
 
-- **单一真值源（SSOT）**：一份 `pinmux_spec.xlsx` + `pad_tech_*.yaml` 驱动全部产物，支持 `init-excel` 自动生成带隐藏 `_Enums` 下拉校验的标准模板。
-- **静态 Spec Linter 门禁**：内置数十项结构、电气、DFT、时钟与低功耗规则（如自锁死 `MODE_ENTRY` 检查、POC 供电域驱动检查、Strap 复位安全、NC 防浮空、SSO 电源地配比、跨 Bank Breaker、标识符碰撞等），支持 `--strict` 零警告门禁。
-- **四层解耦 SystemVerilog RTL**：
-  - `pinmux_pkg.sv`：全局枚举与参数包。
-  - `pinmux_core_{domain}.sv`：按电源域拆分的纯功能复用、输入资格门控、多源 `IN_MUX`（`REG_SEL` / `PRI_ORDER`）、`CKMUX` 平衡二叉树、虚拟/原生开漏（OD）与 Strap 直通。
-  - `dft_pad_bypass_{domain}.sv`：按优先级仲裁的 6 级覆写链（IDDQ > SCAN > ATB > 休眠保持 > 软件覆写 > 正常功能）与模拟防漏电互锁，支持复合布尔 `Enable_Expr`、多 Pad 共享 DFT 信号、`rtl_mux` / `port_hook` 两种模式，以及动态 `SLEEP_MODE` 与硬件 `RTE` / DFT 穿透控制。
-  - `padring_{target}.sv`（及可选 `pinmux_ret_aon.sv`）：支持 `split_by_side` 跨边 POC 线网自动升格、`pg_in_rtl` 开关、全极性（`active: low/high`）适配与 `tie_offs` 绑定；严格通过 Verilator `-Wall` 零 `UNDRIVEN`/`UNUSEDSIGNAL` 检查。
-- **SystemRDL 2.0 寄存器输出与 ASIC/FPGA 同构**：
-  - 按 `CSR_Group` 生成标准 `.rdl`（兼容 PeakRDL 及自定义外部 `csr_gen`），内置 WARL 静态裁剪、SystemRDL 保留字转义、动态 `DS` 位宽匹配与共享 `sleep_mode_e` 枚举。
-  - 支持 `--tech pad_tech_fpga.yaml --csr-tech pad_tech_asic.yaml`，在不改 Spec 的前提下实现 FPGA 原型与 ASIC 寄存器布局逐字节一致。
-- **全流程后端与签核产物**：
-  - **Portable SDC**：基础功能约束、静态配置/Strap `-through` 假路径、DFT 与多场景 `case_analysis`。
-  - **UPF 片段**：默认输出 IEEE 1801 UPF 2.1（`set_port_attributes -driver_supply/-receiver_supply`、`connect_supply_net`、带 `-location parent -isolation_supply_set SS_AON` 与独立隔离信号的 `set_isolation`），并支持通过 `upf_version=1.0` 切换至 UPF 1.0。
-  - **PnR 脚本**：Synopsys（ICC2/DC）与 Cadence（Innovus/Genus Common UI）纯净方言分离的保序/保护脚本（`synth` 阶段 `dont_touch` + `ungroup` 保护，`pnr` 阶段 `size_only`），支持 `wire_bond_single` / `wire_bond_staggered` / `flip_chip`。
-  - **Formal 验证表**：功能与各 DFT 模式的点对点连接真值表 CSV，以及自动生成的 `verify/pinmux_safety_assertions.sv`（S1–S4 硬件安全不变量检查器，兼容 `iverilog` 与 `FORMAL`）。
-  - **封装与硬件交付**：`pkg_pinmap.csv`、`pcb_symbol_pins.csv`、`ibis_map.csv`、`hw_pinout_guide.xlsx` 及封装厂回传球号 `diff-pkg` 安全比对（拦截跨 Bank、拆散差分对、改动模拟脚、重复球号等）。
-- **字节级确定性**：连续生成的所有产物（包括 `.xlsx`）SHA256 逐字节完全一致，避免无意义的 Git diff 噪音。
+- **Single Source of Truth (SSOT)**: One `pinmux_spec.xlsx` + `pad_tech_*.yaml` drives all downstream artifacts; `init-excel` generates a standard template with hidden `_Enums` data validation dropdowns.
+- **Static Spec Linter**: Enforces structural, electrical, DFT, clock, and low-power rules (including `MODE_ENTRY` anti-lockout, bank POC driver completeness, strap reset safety, unbonded `NC` anti-floating, SSO power/ground ratios, cross-bank `BREAKER` checks, and identifier collision checks) with `--strict` zero-warning gating.
+- **Four-Layer Decoupled SystemVerilog RTL**:
+  - `pinmux_pkg.sv`: Global enums and technology-independent attribute types.
+  - `pinmux_core_{domain}.sv`: Per-domain functional muxing, automatic single-`Func0` passthrough, input qualification gating, multi-source `IN_MUX` (`REG_SEL` / `PRI_ORDER`), balanced-binary `CKMUX` trees, native/virtual open-drain (OD), and strap bypass.
+  - `dft_pad_bypass_{domain}.sv`: 6-level priority override chain (`IDDQ > SCAN > ATB > sleep retention > software override > functional`) with analog anti-crowbar interlock, compound boolean `Enable_Expr`, shared multi-pad DFT signals, `rtl_mux` / `port_hook` modes, and dynamic `SLEEP_MODE` with hardware `RTE` / DFT penetration control.
+  - `padring_{target}.sv` (and optional `pinmux_ret_aon.sv`): Supports `split_by_side` with cross-side POC net promotion, `pg_in_rtl` toggle, full pin polarity adaptation (`active: low/high`), and `tie_offs`; passes Verilator `-Wall` with zero `UNDRIVEN` / `UNUSEDSIGNAL` waivers on generated RTL.
+- **SystemRDL 2.0 CSR Export & ASIC/FPGA Isomorphism**:
+  - Generates per-`CSR_Group` `.rdl` files (compatible with PeakRDL and external `csr_gen` flows) with static WARL pruning, SystemRDL keyword escaping, dynamic `DS` bit-width matching, and shared `sleep_mode_e` enums.
+  - Supports `--tech pad_tech_fpga.yaml --csr-tech pad_tech_asic.yaml` so FPGA prototypes share byte-identical CSR layouts with ASIC tapeout without modifying the Excel spec.
+- **Full Backend & Signoff Deliverables**:
+  - **Portable SDC**: Base functional case analysis, static config/strap `-through` false paths, DFT mode constraints, and multi-scenario functional timing cases.
+  - **UPF Fragment**: Emits IEEE 1801 UPF 2.1 by default (`set_port_attributes -driver_supply/-receiver_supply`, `connect_supply_net`, and `set_isolation` with `-location parent -isolation_supply_set SS_AON` and independent isolation signals), with optional `upf_version=1.0` support.
+  - **PnR Scripts**: Dialect-pure Synopsys (DC/ICC2) and Cadence (Genus/Innovus Common UI) preserve scripts (`dont_touch` + `ungroup` in `synth`, `size_only` in `pnr`), supporting `wire_bond_single`, `wire_bond_staggered`, and `flip_chip` plus `innovus_check.tcl` database verification hooks.
+  - **Formal & Simulation Verification**: Point-to-point connectivity truth tables (`formal_conn_*.csv`) and generated `verify/pinmux_safety_assertions.sv` (S1-S4 hardware safety invariant checker compatible with both `iverilog` and `FORMAL`).
+  - **Package & Hardware Handoff**: `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx`, and `diff-pkg` round-trip validation for returned package ballmaps (blocking cross-bank swaps, split diff pairs, tampered analog pins, and duplicate balls).
+- **Byte-Level Determinism**: Consecutive runs produce byte-identical SHA-256 digests across all outputs (including `.xlsx`).
 
 ---
 
-## 编译流水线
+## Compiler Pipeline
 
 ```text
 pinmux_spec.xlsx + pad_tech_*.yaml (+ reg_layout.yaml)
@@ -58,25 +58,25 @@ pinmux_spec.xlsx + pad_tech_*.yaml (+ reg_layout.yaml)
 
 ---
 
-## 快速开始
+## Quick Start
 
-### 1. 安装
+### 1. Installation
 
-推荐使用 Python 3.10+ 虚拟环境（支持 `uv` 或 `pip`）：
+Use a Python 3.10+ virtual environment (`uv` or `pip`):
 
 ```bash
-# 使用 uv
+# Using uv
 uv venv && source .venv/bin/activate
 uv pip install -e ".[dev]"
 
-# 或使用 pip
+# Or using pip
 python3 -m venv .venv && source .venv/bin/activate
 pip install -e ".[dev]"
 ```
 
-### 2. 生成标准 Excel 模板
+### 2. Generate Standard Excel Template
 
-仓库已有 `input/pinmux_spec.xlsx`。如需另建示例，可执行以下命令。
+The repository includes an example workbook at `input/pinmux_spec.xlsx`. To generate a fresh template:
 
 ```bash
 pinmux_gen init-excel \
@@ -85,7 +85,7 @@ pinmux_gen init-excel \
   --with-examples
 ```
 
-### 3. 静态 Linter 检查
+### 3. Static Linter Check
 
 ```bash
 pinmux_gen lint \
@@ -94,7 +94,7 @@ pinmux_gen lint \
   --strict
 ```
 
-### 4. 一键生成全套产物（ASIC）
+### 4. Generate Full ASIC Deliverables
 
 ```bash
 pinmux_gen gen \
@@ -105,12 +105,12 @@ pinmux_gen gen \
   --strict
 ```
 
-> 可选参数：
-> - `--reg-layout config/reg_layout.yaml`：自定义寄存器字段布局（省略时使用内置标准 11 字段布局）。
-> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,manifest`：按需选择输出目标。
-> - `--run-csr`：自动调用外部 CSR 生成器（按 `reg_layout.yaml` → 环境变量 `CSR_GEN_PATH` → `PATH` 中 `csr_gen` → `python3 -m csr_gen` 顺序解析）。
+> Optional flags:
+> - `--reg-layout config/reg_layout.yaml`: Custom register field layout (defaults to the built-in 11-field v1.2 layout when omitted).
+> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,manifest`: Select specific output targets.
+> - `--run-csr`: Invoke an external CSR generator (resolved via `reg_layout.yaml` -> `CSR_GEN_PATH` env var -> `csr_gen` on `PATH` -> `python3 -m csr_gen`).
 
-### 5. FPGA 原型生成（保持与 ASIC 寄存器同构）
+### 5. FPGA Prototype Generation (ASIC-Isomorphic CSRs)
 
 ```bash
 pinmux_gen gen \
@@ -122,7 +122,7 @@ pinmux_gen gen \
   --strict
 ```
 
-### 6. 封装厂回传 Ballmap 校验
+### 6. Package Ballmap Round-Trip Check
 
 ```bash
 pinmux_gen diff-pkg \
@@ -133,43 +133,43 @@ pinmux_gen diff-pkg \
 
 ---
 
-## 输入规格说明
+## Input Specification
 
-`pinmux_spec.xlsx` 包含 7 张标准工作表（以及用于下拉菜单的隐藏表 `_Enums`）：
+`pinmux_spec.xlsx` contains 7 standard worksheets (plus a hidden `_Enums` sheet for dropdown validation):
 
-| Sheet | 用途 |
+| Sheet | Purpose |
 | :--- | :--- |
-| `00_Global` | 芯片名、最大复用档位、分域/分边开关、封装样式、DFT 模式与 AON 域列表 |
-| `01_PinList` | 全片 Pad 清单（含数字、模拟、PG、POC、Corner、Breaker、复位态与 Func0~Func7） |
-| `02_SignalAttr` | IP 信号方向、`Idle_Val`、时钟/开漏属性、多源 `IN_MUX` 策略与总线展开/打包风格 |
-| `03_DftModes` | DFT 模式优先级、`Enable_Expr` 与未用脚安全策略 |
-| `04_DftPinMap` | 各 DFT 模式下的测试脚角色（`SCAN_CLK/RST/IN/OUT/BI`、`MODE_ENTRY`、`ANA_FORCE`）与属性覆写 |
-| `05_IoBanks` | IO Bank 供电轨、核心供电轨、电压与 SSO 限制 |
-| `06_TimingModes` | STA 多场景时钟与复用锁定配置 |
+| `00_Global` | Chip name, max mux functions, domain/side split switches, package style, DFT mode, and AON domain list |
+| `01_PinList` | Full chip pad list (digital, analog, PG, POC, corner, breaker, reset state, and `Func0`..`Func7`) |
+| `02_SignalAttr` | IP signal direction, `Idle_Val`, clock/open-drain flags, multi-source `IN_MUX` policy, and `expand`/`pack` bus style |
+| `03_DftModes` | DFT mode priority, boolean `Enable_Expr`, and unused pad safety policy |
+| `04_DftPinMap` | Per-mode borrowed test pin roles (`SCAN_CLK/RST/IN/OUT/BI`, `MODE_ENTRY`, `ANA_FORCE`) and attribute overrides |
+| `05_IoBanks` | IO bank supply/ground rails, core rails, nominal voltage, and SSO ratio limits |
+| `06_TimingModes` | Multi-scenario functional STA clock and mux locking configuration |
 
-工艺库配置示例位于 [config/pad_tech_asic.yaml](config/pad_tech_asic.yaml) 和 [config/pad_tech_fpga.yaml](config/pad_tech_fpga.yaml)，寄存器布局配置位于 [config/reg_layout.yaml](config/reg_layout.yaml)。
+Reference technology libraries are in [config/pad_tech_asic.yaml](config/pad_tech_asic.yaml) and [config/pad_tech_fpga.yaml](config/pad_tech_fpga.yaml); the register layout template is in [config/reg_layout.yaml](config/reg_layout.yaml).
 
 ---
 
-## 输出目录结构
+## Output Directory Layout
 
 ```text
 out/
-├── pinmux_spec.snapshot.yaml          # 解析后的规范化规格快照
+├── pinmux_spec.snapshot.yaml          # Normalized text snapshot for Git diff / CI audit
 ├── rtl/
 │   ├── pinmux_pkg.sv
 │   ├── pinmux_core_<domain>.sv
 │   ├── dft_pad_bypass_<domain>.sv
-│   ├── pinmux_ret_aon.sv              # 需要软保持、RTE 模拟或隔离前保存时生成
-│   └── padring_<target>.sv            # split_by_side=true 时附带各边子模块
+│   ├── pinmux_ret_aon.sv              # Generated when soft retention, RTE emulation, or pre-ISO save is needed
+│   └── padring_<target>.sv            # Includes per-side wrappers when split_by_side=true
 ├── csr/
-│   └── pinmux_csr_<group>.rdl         # SystemRDL 2.0 寄存器描述
+│   └── pinmux_csr_<group>.rdl         # SystemRDL 2.0 register description
 ├── pnr/
-│   ├── chip.io                        # Innovus IO 约束（flip_chip 时替换为 innovus_bump.tcl）
-│   ├── innovus_check.tcl               # ASIC 物理交接检查，需提供数据库回调
-│   ├── icc2_io_place.tcl              # ICC2 IO 布局脚本
-│   ├── pinmux_preserve_snps.tcl       # Synopsys 保护脚本
-│   └── pinmux_preserve_cdns.tcl       # Cadence Common UI 保护脚本
+│   ├── chip.io                        # Innovus IO placement (replaced by innovus_bump.tcl for flip_chip)
+│   ├── innovus_check.tcl              # ASIC physical handoff verification script (site callback required)
+│   ├── icc2_io_place.tcl              # ICC2 IO placement script
+│   ├── pinmux_preserve_snps.tcl       # Synopsys preserve constraints
+│   └── pinmux_preserve_cdns.tcl       # Cadence Common UI preserve constraints
 ├── sdc/
 │   ├── pinmux_case_func_base.sdc
 │   ├── pinmux_exceptions.sdc
@@ -193,44 +193,48 @@ out/
 
 ---
 
-## 测试与质量门禁
+## Testing & Quality Gates
 
 ```bash
-# 运行完整测试套件（含 4 层验证漏斗、PeakRDL、Verilator、Icarus Verilog 与 tclsh Dry-Run）
-pytest -vv
+# Run full test suite (4-layer funnel, PeakRDL, Verilator, Icarus Verilog, Hypothesis fuzzing, tclsh dry-run)
+pytest --import-mode=importlib -vv
 
-# 代码风格检查
+# Lint & format checks
 ruff check src tests
+ruff format --check src tests
 ```
 
-> 若本机未安装 `verilator`、`iverilog` 或 `tclsh`，对应依赖外部 EDA 工具的用例会自动跳过，其余 Python / PeakRDL 测试照常执行。
+> Tests that invoke external EDA tools (`verilator`, `iverilog`, `tclsh`) skip cleanly if those binaries are not installed on `PATH`, while all Python and PeakRDL tests still run.
 
 ---
 
-## 仓库目录
+## Repository Structure
 
 ```text
 .
-├── config/                  # ASIC/FPGA 工艺库与寄存器布局示例 YAML
-├── src/pinmux_gen/          # 核心编译器源码
-│   ├── ir.py                # 数据模型与单一真值公共函数
-│   ├── parser.py            # Excel/YAML 解析器
-│   ├── linter.py            # 静态 Spec Linter
-│   ├── elaborator.py        # 只读展开层（ElaboratedDesign 单一真值源）
-│   ├── publication.py       # 暂存、摘要索引与原子发布/回滚
-│   ├── csr_adapter.py       # SystemRDL 2.0 导出与外部 CSR 对接
-│   ├── pkg_diff.py          # 封装回传 Ballmap 校验
-│   ├── template_gen.py      # 7-Sheet Excel 模板生成器
-│   ├── cli.py               # CLI 入口
-│   └── emitters/            # RTL / PnR / SDC / UPF / Verify / PCB / Manifest 发射器
-├── tests/                   # 单元测试、四层验证漏斗与专项回归测试
-├── spec.md                  # 详细架构与规格说明文档
+├── config/                  # Example ASIC/FPGA pad tech libraries and register layout YAML
+├── input/                   # Example 7-sheet pinmux_spec.xlsx
+├── src/pinmux_gen/          # Core compiler source
+│   ├── ir.py                # Data models and shared single-source-of-truth helpers
+│   ├── parser.py            # Excel/YAML parser
+│   ├── linter.py            # Static Spec Linter
+│   ├── elaborator.py        # Frozen read-only lowering layer (ElaboratedDesign)
+│   ├── publication.py       # Staged generation, digest inventory, atomic publish & rollback
+│   ├── csr_adapter.py       # SystemRDL 2.0 export and external CSR tool invocation
+│   ├── pkg_diff.py          # Package ballmap round-trip checker
+│   ├── template_gen.py      # 7-sheet Excel template generator
+│   ├── cli.py               # CLI entrypoint
+│   └── emitters/            # RTL / PnR / SDC / UPF / Verify / PCB / Manifest emitters
+├── tests/                   # Unit tests, 4-layer verification funnel, property fuzzing, and scale benchmark
+├── spec.md                  # Architecture and specification document
+├── INTEGRATION.md           # Top-level integration, PMU sequencing, and Innovus handoff guide
+├── AUDIT.md                 # Design audit findings and v1.2.1 remediation log
 ├── pyproject.toml
 └── LICENSE
 ```
 
 ---
 
-## 开源协议
+## License
 
-本项目基于 [MIT License](LICENSE) 开源。
+Released under the [MIT License](LICENSE).
