@@ -6,7 +6,7 @@ import csv
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from .ir import VALID_EDGE_SIDES
+from .ir import VALID_EDGE_SIDES, Pad
 from .parser import parse_spec
 
 _NON_PKG_KINDS = frozenset({"CORNER", "BREAKER", "POC"})
@@ -109,6 +109,19 @@ def diff_package(
     spec_sorted = sorted(spec_pads.values(), key=lambda p: (p.ring_order, p.pad_name))
     spec_rank = {p.pad_name: idx for idx, p in enumerate(spec_sorted)}
 
+    dual_pad_primary: dict[str, Pad] = {}
+    dual_pad_pairs: dict[str, list[str]] = {}
+    for p in spec_pads.values():
+        cd_p = ir.tech.io_cells.get(p.cell_type)
+        if cd_p and cd_p.dual_pad and p.diff_pair:
+            dual_pad_pairs.setdefault(p.diff_pair, []).append(p.pad_name)
+    for members in dual_pad_pairs.values():
+        prim = next((spec_pads[m] for m in members if spec_pads[m].pad_role == "P"), None)
+        if prim is not None:
+            for m in members:
+                if spec_pads[m].pad_role == "N":
+                    dual_pad_primary[m] = prim
+
     # Check missing/extra pads
     for name in sorted(spec_pads.keys() - ret_rows.keys()):
         res.issues.append(PkgDiffIssue("ERROR", name, f"Pad '{name}' missing from returned ballmap"))
@@ -177,6 +190,7 @@ def diff_package(
 
         if "Ball_No" in present_cols:
             ret_ball = rp.get("Ball_No", "")
+            ctrl = dual_pad_primary.get(name, sp)
             old_bank = ball_banks.get(ret_ball.upper())
             if old_bank is not None and old_bank != sp.io_bank:
                 res.issues.append(
@@ -184,15 +198,15 @@ def diff_package(
                 )
             elif sp.ball_no and ret_ball == "":
                 res.issues.append(PkgDiffIssue("ERROR", name, f"Ball_No unexpectedly cleared (spec='{sp.ball_no}')"))
-            elif sp.strap_sig and sp.ball_no.upper() != "NC" and ret_ball.upper() == "NC":
+            elif ctrl.strap_sig and sp.ball_no.upper() != "NC" and ret_ball.upper() == "NC":
                 res.issues.append(
                     PkgDiffIssue(
                         "ERROR",
                         name,
-                        f"Strap pad '{name}' (Strap_Sig='{sp.strap_sig}') cannot be changed to NC",
+                        f"Strap pad '{name}' (Strap_Sig='{ctrl.strap_sig}') cannot be changed to NC",
                     )
                 )
-            elif name in mode_entry_pads and sp.ball_no.upper() != "NC" and ret_ball.upper() == "NC":
+            elif ctrl.pad_name in mode_entry_pads and sp.ball_no.upper() != "NC" and ret_ball.upper() == "NC":
                 res.issues.append(
                     PkgDiffIssue(
                         "ERROR",
@@ -213,17 +227,17 @@ def diff_package(
                     )
                 )
             elif (
-                sp.is_signal_pad
+                ctrl.is_signal_pad
                 and sp.ball_no.upper() != "NC"
                 and ret_ball.upper() == "NC"
-                and sp.rst_ie != "0"
-                and sp.rst_pull == "NONE"
+                and ctrl.rst_ie != "0"
+                and ctrl.rst_pull == "NONE"
             ):
                 res.issues.append(
                     PkgDiffIssue(
                         "ERROR",
                         name,
-                        f"Bonded pad '{name}' changed to NC but reset state (Rst_IE={sp.rst_ie}, Rst_Pull=NONE) risks floating leakage",
+                        f"Bonded pad '{name}' changed to NC but reset state (Rst_IE={ctrl.rst_ie}, Rst_Pull=NONE) risks floating leakage",
                     )
                 )
             elif ret_ball and ret_ball.upper() != sp.ball_no.upper():
@@ -239,6 +253,19 @@ def diff_package(
                         ),
                     )
                 )
+
+    if "Ball_No" in present_cols:
+        for dp, members in sorted(dual_pad_pairs.items()):
+            if len(members) == 2 and all(m in ret_rows for m in members):
+                nc_flags = {ret_rows[m].get("Ball_No", "").upper() == "NC" for m in members}
+                if len(nc_flags) > 1:
+                    res.issues.append(
+                        PkgDiffIssue(
+                            "ERROR",
+                            dp,
+                            f"Dual-pad Diff_Pair '{dp}' cannot be half-unbonded in returned ballmap ({members})",
+                        )
+                    )
 
     for dp, sides in sorted(diff_pair_sides.items()):
         if len(sides) > 1:

@@ -144,13 +144,13 @@ def cmd_gen(
     if not raw_targets:
         click.echo("ERROR: --targets must not be empty", err=True)
         sys.exit(2)
+    unknown = sorted(raw_targets - (set(ALL_TARGETS) | {"all"}))
+    if unknown:
+        click.echo(f"ERROR: Unknown target(s): {', '.join(unknown)}", err=True)
+        sys.exit(2)
     if "all" in raw_targets:
         active_targets = set(ALL_TARGETS)
     else:
-        unknown = sorted(raw_targets - set(ALL_TARGETS))
-        if unknown:
-            click.echo(f"ERROR: Unknown target(s): {', '.join(unknown)}", err=True)
-            sys.exit(2)
         active_targets = raw_targets
 
     try:

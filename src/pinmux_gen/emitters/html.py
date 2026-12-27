@@ -140,8 +140,32 @@ def _compute_func_state(
     return _apply_ana_interlock(state) if apply_interlock else state
 
 
-def _compute_por_state(ir: PinmuxIR, p: Pad, rp: ResolvedPadControl) -> dict[str, Any]:
+def _compute_por_state(
+    ir: PinmuxIR,
+    p: Pad,
+    rp: ResolvedPadControl,
+    *,
+    is_mode_entry: bool = False,
+) -> dict[str, Any]:
     sig, direction, _ = _pad_active_func_info(ir, p, p.rst_func_idx)
+    if is_mode_entry:
+        return {
+            "badge": "POR",
+            "role": "MODE_ENTRY",
+            "ie": 1,
+            "oe": 0,
+            "pull": p.rst_pull or "NONE",
+            "ds": p.rst_ds or "",
+            "smt": p.rst_smt,
+            "sr": p.rst_sr or "SLOW",
+            "ana_en": 0,
+            "od": "NONE",
+            "in_iso": 0,
+            "hold": "NONE",
+            "active_func": p.rst_func_idx if sig else None,
+            "active_signal": sig,
+            "note": "MODE_ENTRY forced-input POR state",
+        }
     if rp.is_ana_active_at_reset:
         return {
             "badge": "POR",
@@ -583,7 +607,7 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
     # Domains summary (grouped by physical p.power_domain even when split_by_domain=False)
     dom_pads_map: dict[str, list[Pad]] = {}
     for p in ir.pads:
-        if p.is_signal_pad and p.power_domain:
+        if p.is_signal_pad and not p.is_dual_pad_secondary and p.power_domain:
             dom_pads_map.setdefault(p.power_domain, []).append(p)
     domains: list[dict[str, Any]] = []
     for dom_name in sorted(dom_pads_map):
@@ -674,12 +698,14 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
     pads_out: list[dict[str, Any]] = []
     for p in ir.pads:
         rp = design.pad_by_name[p.pad_name]
-        cd = ir.tech.io_cells.get(p.cell_type)
+        ctrl_p = (ir.get_pad(rp.dual_pad_partner) or p) if (rp.is_dual_pad_secondary and rp.dual_pad_partner) else p
+        ctrl_rp = design.pad_by_name[ctrl_p.pad_name]
+        cd = ir.tech.io_cells.get(ctrl_p.cell_type)
         cell_module = rp.effective_module or ""
-        is_me = p.pad_name in mode_entry_pads
+        is_me = ctrl_p.pad_name in mode_entry_pads
 
         funcs_out: list[dict[str, Any]] = []
-        for idx, sig in p.active_func_entries:
+        for idx, sig in ctrl_p.active_func_entries:
             attr = ir.signal_attrs.get(sig)
             funcs_out.append(
                 {
@@ -694,9 +720,9 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
                 }
             )
 
-        dft_by_mode = {dm.mode_name: dm for dm in p.dft_mappings}
+        dft_by_mode = {dm.mode_name: dm for dm in ctrl_p.dft_mappings}
         dft_rows: list[dict[str, Any]] = []
-        if p.is_signal_pad:
+        if ctrl_p.is_signal_pad:
             for m in modes_sorted:
                 dm = dft_by_mode.get(m.mode_name)
                 if dm is not None:
@@ -732,27 +758,34 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
                     )
 
         states: dict[str, dict[str, Any]] = {}
-        if p.is_signal_pad:
-            states["por"] = _compute_por_state(ir, p, rp)
-            states["func"] = _compute_func_state(ir, p, rp, is_mode_entry=is_me)
-            states["sleep"] = _compute_sleep_state(ir, p, rp, is_me)
+        if ctrl_p.is_signal_pad:
+            states["por"] = _compute_por_state(ir, ctrl_p, ctrl_rp, is_mode_entry=is_me)
+            states["func"] = _compute_func_state(ir, ctrl_p, ctrl_rp, is_mode_entry=is_me)
+            states["sleep"] = _compute_sleep_state(ir, ctrl_p, ctrl_rp, is_me)
             for m in modes_sorted:
-                states[f"dft:{m.mode_name}"] = _compute_dft_state(ir, p, rp, m, dft_by_mode.get(m.mode_name), is_me)
+                states[f"dft:{m.mode_name}"] = _compute_dft_state(
+                    ir, ctrl_p, ctrl_rp, m, dft_by_mode.get(m.mode_name), is_me
+                )
             for sc_name, sc_map in sorted(scen_locks.items()):
-                if p.pad_name in sc_map:
-                    l_idx = sc_map[p.pad_name]
+                if ctrl_p.pad_name in sc_map:
+                    l_idx = sc_map[ctrl_p.pad_name]
                     states[f"scen:{sc_name}"] = _compute_func_state(
                         ir,
-                        p,
-                        rp,
+                        ctrl_p,
+                        ctrl_rp,
                         func_idx=l_idx,
-                        force_ana_zero=(p.pad_kind == "ANA_MIXED"),
+                        force_ana_zero=(ctrl_p.pad_kind == "ANA_MIXED"),
                         badge="LOCKED",
                         note=f"Scenario {sc_name}: Func{l_idx}",
                         is_mode_entry=is_me,
                     )
                 else:
-                    states[f"scen:{sc_name}"] = _compute_func_state(ir, p, rp, badge="FUNC", is_mode_entry=is_me)
+                    states[f"scen:{sc_name}"] = _compute_func_state(
+                        ir, ctrl_p, ctrl_rp, badge="FUNC", is_mode_entry=is_me
+                    )
+            if rp.is_dual_pad_secondary and rp.dual_pad_partner:
+                for st_obj in states.values():
+                    st_obj["note"] = f"{st_obj['note']} (via {rp.dual_pad_partner})"
         else:
             static_st = _static_non_signal_state(p)
             for mode_entry in modes:

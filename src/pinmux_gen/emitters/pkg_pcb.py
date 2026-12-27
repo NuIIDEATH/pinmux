@@ -33,7 +33,7 @@ def emit_pkg_pcb(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> li
     written.append(p1)
 
     p2 = out_root / design.symbols.artifact_paths["pkg_pcb:pcb_symbol"]
-    write_text_file(p2, _emit_pcb_symbol_pins(ir))
+    write_text_file(p2, _emit_pcb_symbol_pins(design, ir))
     written.append(p2)
 
     p3 = out_root / design.symbols.artifact_paths["pkg_pcb:ibis"]
@@ -41,7 +41,7 @@ def emit_pkg_pcb(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> li
     written.append(p3)
 
     p4 = out_root / design.symbols.artifact_paths["pkg_pcb:hw_guide"]
-    _emit_hw_pinout_guide(ir, p4)
+    _emit_hw_pinout_guide(design, ir, p4)
     written.append(p4)
 
     return written
@@ -86,7 +86,7 @@ def _emit_pkg_pinmap(ir: PinmuxIR) -> str:
     return buf.getvalue()
 
 
-def _emit_pcb_symbol_pins(ir: PinmuxIR) -> str:
+def _emit_pcb_symbol_pins(design: ElaboratedDesign, ir: PinmuxIR) -> str:
     buf = io.StringIO()
     w = csv.writer(buf, lineterminator="\n")
     w.writerow(["Part", "Pin_Number", "Pin_Name", "Pin_Type", "IO_Bank", "Voltage"])
@@ -95,6 +95,8 @@ def _emit_pcb_symbol_pins(ir: PinmuxIR) -> str:
             continue
         if not p.ball_no or p.ball_no.upper() == "NC":
             continue
+        rp = design.pad_by_name[p.pad_name]
+        ctrl = (ir.get_pad(rp.dual_pad_partner) or p) if (rp.is_dual_pad_secondary and rp.dual_pad_partner) else p
         if p.pad_kind == "PG":
             part = "PG"
             ptype = "Power"
@@ -104,9 +106,11 @@ def _emit_pcb_symbol_pins(ir: PinmuxIR) -> str:
         else:
             part = p.io_bank
             dirs = {
-                ir.signal_attrs[sig].dir for _, sig in p.active_func_entries if sig != "RSVD" and sig in ir.signal_attrs
+                ir.signal_attrs[sig].dir
+                for _, sig in ctrl.active_func_entries
+                if sig != "RSVD" and sig in ir.signal_attrs
             }
-            for dm in p.dft_mappings:
+            for dm in ctrl.dft_mappings:
                 if dm.dft_role == "SCAN_OUT":
                     dirs.add("O")
                 elif dm.dft_role == "SCAN_BI":
@@ -118,7 +122,7 @@ def _emit_pcb_symbol_pins(ir: PinmuxIR) -> str:
             elif dirs == {"O"}:
                 ptype = "Output"
             elif not dirs:
-                cd = ir.tech.io_cells.get(p.cell_type)
+                cd = ir.tech.io_cells.get(ctrl.cell_type)
                 if cd and cd.category == "digital_in":
                     ptype = "Input"
                 elif cd and cd.category == "digital_out":
@@ -156,7 +160,7 @@ def _style_guide_sheet(ws: Any, headers: list[str]) -> None:
     ws.row_dimensions[1].height = 24
 
 
-def _emit_hw_pinout_guide(ir: PinmuxIR, out_path: Path) -> None:
+def _emit_hw_pinout_guide(design: ElaboratedDesign, ir: PinmuxIR, out_path: Path) -> None:
     wb = openpyxl.Workbook()
 
     ws1 = wb.active
@@ -203,9 +207,13 @@ def _emit_hw_pinout_guide(ir: PinmuxIR, out_path: Path) -> None:
                 ]
             )
             continue
-        funcs_str = ", ".join(f"F{i}:{n}" for i, n in p.active_func_entries)
-        rst_sig = p.funcs.get(p.rst_func_idx, "")
-        rst_func_fmt = f"{p.rst_func_idx}:{rst_sig}" if rst_sig else "-"
+        rp = design.pad_by_name[p.pad_name]
+        ctrl = (ir.get_pad(rp.dual_pad_partner) or p) if (rp.is_dual_pad_secondary and rp.dual_pad_partner) else p
+        funcs_str = ", ".join(f"F{i}:{n}" for i, n in ctrl.active_func_entries)
+        if rp.is_dual_pad_secondary and rp.dual_pad_partner:
+            funcs_str = f"{funcs_str} (via {rp.dual_pad_partner})".strip()
+        rst_sig = ctrl.funcs.get(ctrl.rst_func_idx, "")
+        rst_func_fmt = f"{ctrl.rst_func_idx}:{rst_sig}" if rst_sig else "-"
         ws1.append(
             [
                 p.pad_name,
@@ -215,12 +223,12 @@ def _emit_hw_pinout_guide(ir: PinmuxIR, out_path: Path) -> None:
                 p.cell_type,
                 p.io_voltage,
                 rst_func_fmt,
-                p.rst_pull,
-                p.rst_ds,
-                p.rst_ie,
-                p.rst_oe,
-                p.rst_ana_en if p.pad_kind == "ANA_MIXED" else "",
-                p.sleep_mode,
+                ctrl.rst_pull,
+                ctrl.rst_ds,
+                ctrl.rst_ie,
+                ctrl.rst_oe,
+                ctrl.rst_ana_en if ctrl.pad_kind == "ANA_MIXED" else "",
+                ctrl.sleep_mode,
                 funcs_str,
             ]
         )
@@ -238,8 +246,10 @@ def _emit_hw_pinout_guide(ir: PinmuxIR, out_path: Path) -> None:
     for p in ir.pads:
         if p.is_phys_pad:
             continue
-        cd = ir.tech.io_cells.get(p.cell_type)
-        has_od = any((n in ir.signal_attrs and ir.signal_attrs[n].is_od) for _, n in p.active_func_entries)
+        rp = design.pad_by_name[p.pad_name]
+        ctrl = (ir.get_pad(rp.dual_pad_partner) or p) if (rp.is_dual_pad_secondary and rp.dual_pad_partner) else p
+        cd = ir.tech.io_cells.get(ctrl.cell_type)
+        has_od = any((n in ir.signal_attrs and ir.signal_attrs[n].is_od) for _, n in ctrl.active_func_entries)
         if p.pad_kind.startswith("ANA") or has_od or (cd and cd.fail_safe):
             ws3.append(
                 [
@@ -248,7 +258,7 @@ def _emit_hw_pinout_guide(ir: PinmuxIR, out_path: Path) -> None:
                     p.io_voltage,
                     "Y" if (cd and cd.fail_safe) else "N",
                     "Y" if (cd and cd.native_od) else "N",
-                    p.analog_sig,
+                    ctrl.analog_sig,
                     "Check external pull-up / analog isolation",
                 ]
             )

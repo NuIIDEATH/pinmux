@@ -173,7 +173,8 @@
     if (!p._blob) {
       const parts = [
         p.pad_name, p.ball_no, p.pad_kind, p.io_bank, p.power_domain,
-        p.csr_group, p.cell_type, p.cell_module, p.analog_sig, p.strap_sig, p.diff_pair
+        p.csr_group, p.cell_type, p.cell_module, p.analog_sig, p.strap_sig, p.diff_pair,
+        p.pad_role, p.dual_pad_partner
       ];
       for (const f of (p.funcs || [])) {
         parts.push(f.signal, f.owner_ip);
@@ -442,7 +443,8 @@
         card.appendChild(row);
 
         const pocTxt = (b.poc_nets || []).map((n) => n.net_name + "(" + n.sink_count + ")").join(", ") || "no POC";
-        card.appendChild(el("div", "idx-sub", b.io_vdd + "/" + b.io_vss + " | " + pocTxt));
+        const vselTxt = b.vsel_ctrl ? (" | VSEL=" + b.vsel_ctrl) : "";
+        card.appendChild(el("div", "idx-sub", b.io_vdd + "/" + b.io_vss + " | " + pocTxt + vselTxt));
 
         const ssoTxt = b.sso_limit !== null ? ("SSO " + b.out_hs_cnt + "/" + b.sso_limit + " (" + b.pg_pairs + " pairs)") : ("Out/HS " + b.out_hs_cnt);
         card.appendChild(el("div", "idx-sub", ssoTxt));
@@ -1169,6 +1171,7 @@
     if (p.od_capable && !p.native_od) tags.push("Virtual-OD");
     if (p.strap_sig) tags.push("Strap:" + p.strap_sig);
     if (p.diff_pair) tags.push("Diff:" + p.diff_pair);
+    if (p.pad_role && p.dual_pad_partner) tags.push("DualPad:" + p.pad_role + " (" + p.dual_pad_partner + ")");
     if (p.analog_sig) tags.push("Analog:" + p.analog_sig);
     if (tags.length) addKv(g1, "Flags", tags.join(" | "));
     s1.appendChild(g1);
@@ -1243,6 +1246,7 @@
       addKv(g3, "IO Rails", bank.io_vdd + " / " + bank.io_vss + " (" + bank.nominal_voltage + ")");
       addKv(g3, "Core Rails", bank.core_vdd + " / " + bank.core_vss);
       addKv(g3, "Bank POC", (bank.poc_nets || []).map((n) => n.net_name).join(", ") || "-");
+      if (bank.vsel_ctrl) addKv(g3, "Bank VSEL", bank.vsel_ctrl);
     }
     addKv(g3, "Power Domain", p.power_domain || "-");
     addKv(g3, "Sleep / Hold_Ctrl", (p.sleep_mode || "NONE") + " / " + (p.hold_ctrl || "-"));

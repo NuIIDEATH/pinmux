@@ -103,7 +103,8 @@ def emit_manifest(
 
     analog_connections: list[dict[str, Any]] = []
     for p in ir.pads:
-        if p.pad_kind in ("ANA_DIRECT", "ANA_MIXED", "ANA_CELL"):
+        if p.pad_kind in ("ANA_DIRECT", "ANA_MIXED", "ANA_CELL") and not p.is_dual_pad_secondary:
+            rp_a = design.pad_by_name[p.pad_name]
             ac: dict[str, Any] = {
                 "pad_name": p.pad_name,
                 "pad_kind": p.pad_kind,
@@ -112,6 +113,8 @@ def emit_manifest(
             }
             if p.diff_pair:
                 ac["diff_pair"] = p.diff_pair
+            if rp_a.dual_pad_partner:
+                ac["dual_pad_partner"] = rp_a.dual_pad_partner
             if p.pad_kind == "ANA_MIXED":
                 ac["ana_en_domain"] = p.power_domain
                 ac["rst_ana_en"] = p.rst_ana_en
@@ -212,6 +215,20 @@ def emit_manifest(
         },
         "soft_ret_pads": [p.pad_name for p in ir.pads if p.needs_soft_ret],
     }
+    is_fpga = ir.tech.target == "fpga"
+    vsel_signals = sorted(
+        {
+            rp.vsel_signal
+            for p in ir.pads
+            for rp in (design.pad_by_name[p.pad_name],)
+            if rp.vsel_signal
+            and not rp.is_dual_pad_secondary
+            and rp.effective_module
+            and not (p.pad_kind == "ANA_CELL" and is_fpga and ir.tech.fpga_analog_mode == "omit")
+        }
+    )
+    if vsel_signals:
+        padring_info["vsel_signals"] = vsel_signals
     if ir.global_cfg.split_by_side:
         padring_info["active_sides"] = list(design.active_padring_sides)
     padring_info["bank_poc_nets"] = {

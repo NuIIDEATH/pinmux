@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import csv
 import io
+import re
 from pathlib import Path
 
 from ..elaborator import ElaboratedDesign, ensure_elaborated
 from ..ir import PinmuxIR
 from ..utils import extract_expr_identifiers, make_header, to_sv_ident, write_text_file
 from .manifest import _ip_ports_for_signal
+
+_O_PORT_RE = re.compile(r"_o(?:\[\d+\])?$")
+_I_PORT_RE = re.compile(r"_i(?:\[\d+\])?$")
+_OE_PORT_RE = re.compile(r"_oe(?:\[\d+\])?$")
+
+
+def _tcl_esc(s: str) -> str:
+    return s.replace("[", "\\[").replace("]", "\\]")
 
 
 def _format_ip_port(ir: PinmuxIR, sig_name: str) -> str:
@@ -420,35 +429,70 @@ def _emit_jg_conn(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         warl_map = dict(rp.warl_fields)
         fs_port = pat.format(reg_lower=p.reg_lower, field_lower="func_sel")
         ana_port = pat.format(reg_lower=p.reg_lower, field_lower="ana_en")
+        ie_ovr_en_port = pat.format(reg_lower=p.reg_lower, field_lower="ie_ovr_en")
+        oe_ovr_en_port = pat.format(reg_lower=p.reg_lower, field_lower="oe_ovr_en")
+        is_mode_entry = any(dm.dft_role == "MODE_ENTRY" for dm in p.dft_mappings)
         for f_idx, sig_name in p.active_func_entries:
             if sig_name == "RSVD":
                 continue
             attr = ir.signal_attrs.get(sig_name)
             if not attr:
                 continue
-            conds: list[str] = []
+            base_conds: list[str] = []
             if p.has_mux and "func_sel" in warl_map:
-                conds.append(f"{core_inst}/{fs_port} == {f_idx}")
+                base_conds.append(f"{core_inst}/{fs_port} == {f_idx}")
+            if p.pad_kind == "ANA_MIXED" and "ana_en" in warl_map:
+                base_conds.append(f"{core_inst}/{ana_port} == 0")
+            if p.hold_ctrl:
+                base_conds.append(f"{dft_inst}/{to_sv_ident(p.hold_ctrl)} == 0")
+            for ident, val in func_base_assigns:
+                base_conds.append(f"{dft_inst}/{ident} == {val}")
+
+            in_mux_conds: list[str] = []
             im = ir.in_muxes.get(sig_name)
             if im and im.multi_src_mode == "REG_SEL":
                 src = next((s for s in im.sources if s.pad_name == p.pad_name and s.func_idx == f_idx), None)
                 if src is not None:
                     im_port = pat.format(reg_lower=im.reg_name.lower(), field_lower=in_mux_fld)
-                    conds.append(f"{core_inst}/{im_port} == {src.sel_idx}")
-            if p.pad_kind == "ANA_MIXED" and "ana_en" in warl_map:
-                conds.append(f"{core_inst}/{ana_port} == 0")
-            if p.hold_ctrl:
-                conds.append(f"{dft_inst}/{to_sv_ident(p.hold_ctrl)} == 0")
-            for ident, val in func_base_assigns:
-                conds.append(f"{dft_inst}/{ident} == {val}")
-            cond_expr = " && ".join(conds) if conds else "1"
+                    in_mux_conds.append(f"{core_inst}/{im_port} == {src.sel_idx}")
+            elif im and im.multi_src_mode == "PRI_ORDER":
+                src_pos = next(
+                    (idx for idx, s in enumerate(im.sources) if s.pad_name == p.pad_name and s.func_idx == f_idx),
+                    0,
+                )
+                for hi in im.sources[:src_pos]:
+                    hi_pad = ir.get_pad(hi.pad_name)
+                    if hi_pad is None:
+                        continue
+                    hi_rp = design.pad_by_name[hi.pad_name]
+                    if hi_pad.has_mux and "func_sel" in dict(hi_rp.warl_fields):
+                        hi_core = f"${{_pmx_hp}}u_{hi_rp.core_module}"
+                        hi_fs = pat.format(reg_lower=hi_pad.reg_lower, field_lower="func_sel")
+                        in_mux_conds.append(f"{hi_core}/{hi_fs} != {hi.func_idx}")
 
             ip_ports = _ip_ports_for_signal(sig_name, attr.dir, attr.port_style)
+            oe_port = next((x for x in ip_ports if _OE_PORT_RE.search(x)), None)
+            oe_pol = (attr.oe_pol or ir.global_cfg.default_oe_pol).lower()
             for ip_p in ip_ports:
-                if ip_p.endswith("_o"):
-                    src_p, dst_p = f"{core_inst}/{ip_p}", pad_port
-                elif ip_p.endswith("_i"):
-                    src_p, dst_p = pad_port, f"{core_inst}/{ip_p}"
+                ip_p_tcl = _tcl_esc(ip_p)
+                if _O_PORT_RE.search(ip_p):
+                    if is_mode_entry or ("oe_ovr_en" not in warl_map and p.rst_oe == "0"):
+                        continue
+                    out_conds = list(base_conds)
+                    if "oe_ovr_en" in warl_map:
+                        out_conds.append(f"{core_inst}/{oe_ovr_en_port} == 0")
+                    if attr.dir == "IO" and oe_port is not None:
+                        out_conds.append(f"{core_inst}/{_tcl_esc(oe_port)} == {0 if oe_pol == 'low' else 1}")
+                    cond_expr = " && ".join(out_conds) if out_conds else "1"
+                    src_p, dst_p = f"{core_inst}/{ip_p_tcl}", pad_port
+                elif _I_PORT_RE.search(ip_p):
+                    if "ie_ovr_en" not in warl_map and p.rst_ie == "0":
+                        continue
+                    in_conds = [*base_conds, *in_mux_conds]
+                    if "ie_ovr_en" in warl_map:
+                        in_conds.append(f"{core_inst}/{ie_ovr_en_port} == 0")
+                    cond_expr = " && ".join(in_conds) if in_conds else "1"
+                    src_p, dst_p = pad_port, f"{core_inst}/{ip_p_tcl}"
                 else:
                     continue
                 lines.append(
@@ -530,7 +574,7 @@ def _emit_jg_fpv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         'set _pmx_fpv_top [expr {[info exists PINMUX_FPV_TOP] && $PINMUX_FPV_TOP ne "" ? $PINMUX_FPV_TOP : "pinmux_top"}]',
         "",
         "# Instantiate or bind pinmux_safety_assertions inside ${PINMUX_FPV_TOP} (e.g. via SV bind file)",
-        f"analyze -sv12 +define+FORMAL [list {file_items}]",
+        f"analyze -sv12 +define+FORMAL {file_items}",
         'elaborate -top "${_pmx_fpv_top}"',
         "clock -none",
         "reset -none",
@@ -576,7 +620,7 @@ def _emit_jg_superlint(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         'set _pmx_sl_top [expr {[info exists PINMUX_SUPERLINT_TOP] && $PINMUX_SUPERLINT_TOP ne "" ? $PINMUX_SUPERLINT_TOP : "pinmux_top"}]',
         "",
         "config_rtlds -rule -enable -domain {LINT}",
-        f"analyze -sv12 [list {file_items}]",
+        f"analyze -sv12 {file_items}",
         'elaborate -top "${_pmx_sl_top}"',
         "",
         "# Targeted waivers for intentional RTL constructs",

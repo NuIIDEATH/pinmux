@@ -1213,6 +1213,8 @@ def _emit_padring_body(
             else:
                 body.append(f"  // ANA_CELL stub for {p.pad_name} ({p.analog_sig})")
                 unused_inputs.extend([p.pad_name, p.analog_sig])
+                if cell_def and cell_def.dual_pad and rp.dual_pad_partner:
+                    unused_inputs.append(rp.dual_pad_partner)
             continue
 
         if p.is_phys_pad:
@@ -1406,7 +1408,7 @@ def _emit_padring_body(
         if p.pad_kind == "ANA_MIXED":
             ana_cfg = cell_def.analog or {}
             aio_p = ana_cfg.get("aio_port")
-            if aio_p and p.analog_sig:
+            if aio_p and p.analog_sig and not (is_fpga and ir.tech.fpga_analog_mode == "omit"):
                 conns.append(f".{aio_p}({p.analog_sig})")
             elif p.analog_sig and not (is_fpga and ir.tech.fpga_analog_mode == "omit"):
                 unused_inputs.append(p.analog_sig)

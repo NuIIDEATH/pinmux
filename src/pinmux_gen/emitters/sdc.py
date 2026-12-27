@@ -87,11 +87,11 @@ def _emit_exceptions(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
     lines.append("")
     lines.append("# Optional loopback break on bidirectional IO cells (uncomment if needed)")
     for p in ir.pads:
-        if not p.is_signal_pad:
+        rp = design.pad_by_name[p.pad_name]
+        if not p.is_signal_pad or rp.is_dual_pad_secondary:
             continue
         cd = ir.tech.io_cells.get(p.cell_type)
         if cd and cd.port_name("i") and cd.port_name("c"):
-            rp = design.pad_by_name[p.pad_name]
             lines.append(
                 f"# set_false_path -through [get_pins -quiet ${{_pmx_hp}}${{_pmx_padring}}/{rp.padring_inst_rel}/{cd.port_name('i')}] "
                 f"-through [get_pins -quiet ${{_pmx_hp}}${{_pmx_padring}}/{rp.padring_inst_rel}/{cd.port_name('c')}]"

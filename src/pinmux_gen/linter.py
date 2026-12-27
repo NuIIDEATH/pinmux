@@ -7,6 +7,8 @@ import re
 from dataclasses import dataclass, field
 
 from .ir import (
+    PULL_ENCODE,
+    SLEW_ENCODE,
     VALID_CORNER_SIDES,
     VALID_DFT_BYPASS_GENS,
     VALID_DFT_ROLES,
@@ -408,6 +410,12 @@ def _check_enums_and_format(ir: PinmuxIR, res: LintResult) -> None:
             res.add_error("E_ENUM_INVALID", loc, f"Invalid Rst_IE '{p.rst_ie}' (must be AUTO/0/1)")
         if p.rst_oe not in VALID_RST_OVR:
             res.add_error("E_ENUM_INVALID", loc, f"Invalid Rst_OE '{p.rst_oe}' (must be AUTO/0/1)")
+        if p.is_signal_pad and p.rst_pull not in PULL_ENCODE:
+            res.add_error(
+                "E_ENUM_INVALID", loc, f"Invalid Rst_Pull '{p.rst_pull}' (must be one of {sorted(PULL_ENCODE)})"
+            )
+        if p.is_signal_pad and p.rst_sr not in SLEW_ENCODE:
+            res.add_error("E_ENUM_INVALID", loc, f"Invalid Rst_SR '{p.rst_sr}' (must be one of {sorted(SLEW_ENCODE)})")
         if p.rst_smt_raw and p.rst_smt_raw not in ("0", "1") and f"{loc}.Rst_SMT" not in parse_err_locs:
             res.add_error("E_ENUM_INVALID", loc, f"Invalid Rst_SMT '{p.rst_smt_raw}' (must be 0 or 1)")
         if p.rst_ana_en_raw and p.rst_ana_en_raw not in ("0", "1") and f"{loc}.Rst_Ana_En" not in parse_err_locs:
@@ -866,6 +874,12 @@ def _check_dual_pad_rules(ir: PinmuxIR, res: LintResult) -> None:
                 loc,
                 f"Dual-pad Diff_Pair '{dp_name}' must have exactly one Pad_Role='P' and one 'N', got {sorted(roles)}",
             )
+        if len({m.ball_no.upper() == "NC" for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' cannot be half-unbonded (both P and N must be bonded or both NC)",
+            )
         for m in members:
             if m.pad_role == "N":
                 if m.active_func_entries:
@@ -898,6 +912,12 @@ def _check_dual_pad_rules(ir: PinmuxIR, res: LintResult) -> None:
                         _pad_loc(m),
                         f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define Strap_Sig",
                     )
+                if m.analog_sig or m.rst_ana_en != 0:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define Analog_Sig or Rst_Ana_En",
+                    )
 
 
 def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
@@ -929,6 +949,12 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                     _pad_loc(p),
                     f"Cell_Type '{p.cell_type}' has kind='{pc.kind}' but Pad_Kind='{p.pad_kind}'",
                 )
+            elif ir.tech.target == "asic" and not pc.resolve_module(p.side):
+                res.add_error(
+                    "E_CELL_MODULE",
+                    _pad_loc(p),
+                    f"Physical Cell_Type '{p.cell_type}' has no resolved module for side '{p.side}'",
+                )
             continue
 
         cell_def = ir.tech.io_cells.get(p.cell_type)
@@ -939,6 +965,18 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                 f"IO Cell_Type '{p.cell_type}' not found in tech io_cells",
             )
             continue
+
+        is_ana_stub = cell_def.category == "ana_direct" or (
+            ir.tech.target == "fpga"
+            and cell_def.category == "ana_cell"
+            and not (cell_def.module or cell_def.module_ns or cell_def.module_ew)
+        )
+        if not is_ana_stub and not cell_def.resolve_module(p.side):
+            res.add_error(
+                "E_CELL_MODULE",
+                _pad_loc(p),
+                f"IO Cell_Type '{p.cell_type}' has no resolved module for side '{p.side}'",
+            )
 
         if cell_def.voltages and "ANY" not in cell_def.voltages and p.io_voltage not in cell_def.voltages:
             res.add_error(
@@ -954,16 +992,12 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                 f"Cell '{p.cell_type}' DS port width ({cell_def.port_width('ds')}) exceeds CSR DS field width ({ds_field_w})",
             )
 
-        if cell_def.port_name("vsel"):
-            has_vdet_sink = any(
-                "vdet" in suf.lower() or "vsel" in suf.lower() for suf in cell_def.bank_net_sinks.values()
+        if cell_def.port_name("vsel") and not (bank and bank.vsel_ctrl):
+            res.add_error(
+                "E_VSEL_UNCONNECTED",
+                _pad_loc(p),
+                f"Cell '{p.cell_type}' defines ports.vsel but bank '{p.io_bank}' has no Vsel_Ctrl",
             )
-            if not (bank and bank.vsel_ctrl) and not has_vdet_sink:
-                res.add_error(
-                    "E_VSEL_UNCONNECTED",
-                    _pad_loc(p),
-                    f"Cell '{p.cell_type}' defines ports.vsel but bank '{p.io_bank}' has no Vsel_Ctrl or POC/VDET sink",
-                )
 
         pull_ports = cell_def.ports.get("pull_ports") or []
         if pull_ports:
@@ -1008,6 +1042,12 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                     f"IO Cell_Type '{p.cell_type}' not found in csr_tech io_cells",
                 )
             else:
+                if cell_def.dual_pad != csr_cdef.dual_pad:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(p),
+                        f"Cell_Type '{p.cell_type}' dual_pad mismatch between tech ({cell_def.dual_pad}) and csr_tech ({csr_cdef.dual_pad})",
+                    )
                 if csr_cdef.has_port_path("ports.ds") and csr_cdef.port_width("ds") > ds_field_w:
                     res.add_error(
                         "E_DS_WIDTH_OVERFLOW",
@@ -1263,18 +1303,19 @@ def _check_analog_compliance(ir: PinmuxIR, res: LintResult) -> None:
     seen_analog: dict[str, str] = {}
     for p in ir.pads:
         if p.pad_kind in ("ANA_MIXED", "ANA_CELL", "ANA_DIRECT"):
-            if not p.analog_sig:
-                res.add_error("E_ANA_SIG_MISSING", _pad_loc(p), f"{p.pad_kind} pad requires Analog_Sig")
-            else:
-                ak = p.analog_sig.lower()
-                if ak in seen_analog:
-                    res.add_error(
-                        "E_ANA_SIG_DUP",
-                        _pad_loc(p),
-                        f"Duplicate Analog_Sig '{p.analog_sig}' (collides with {seen_analog[ak]})",
-                    )
+            if not p.is_dual_pad_secondary:
+                if not p.analog_sig:
+                    res.add_error("E_ANA_SIG_MISSING", _pad_loc(p), f"{p.pad_kind} pad requires Analog_Sig")
                 else:
-                    seen_analog[ak] = p.pad_name
+                    ak = p.analog_sig.lower()
+                    if ak in seen_analog:
+                        res.add_error(
+                            "E_ANA_SIG_DUP",
+                            _pad_loc(p),
+                            f"Duplicate Analog_Sig '{p.analog_sig}' (collides with {seen_analog[ak]})",
+                        )
+                    else:
+                        seen_analog[ak] = p.pad_name
         elif p.pad_kind == "DIGITAL":
             if p.analog_sig:
                 res.add_error("E_DIG_HAS_ANA_SIG", _pad_loc(p), "DIGITAL pad must not specify Analog_Sig")
@@ -1705,14 +1746,17 @@ def _check_strap_safety(ir: PinmuxIR, res: LintResult) -> None:
 
 def _check_nc_anti_floating(ir: PinmuxIR, res: LintResult) -> None:
     for p in ir.pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         if p.ball_no.upper() == "NC":
-            if p.rst_ie != "0" and p.rst_pull == "NONE":
+            cd = ir.tech.io_cells.get(p.cell_type)
+            has_hw_pull = bool(cd and cd.ports.get("pull_ports")) if ir.tech.target == "asic" else True
+            pull_effective = p.rst_pull != "NONE" and has_hw_pull
+            if p.rst_ie != "0" and not pull_effective:
                 res.add_error(
                     "E_NC_FLOATING",
                     _pad_loc(p),
-                    "Unbonded NC pad must have Rst_IE=0 or Rst_Pull != NONE to prevent floating leakage",
+                    "Unbonded NC pad must have Rst_IE=0 or an effective Rst_Pull != NONE to prevent floating leakage",
                 )
 
 
@@ -1721,6 +1765,11 @@ def _check_csr_domain_consistency(ir: PinmuxIR, res: LintResult) -> None:
     for p in ir.pads:
         if p.has_csr and p.csr_group:
             group_domains.setdefault(p.csr_group, set()).add(p.power_domain)
+    for im in ir.in_muxes.values():
+        if im.multi_src_mode == "REG_SEL" and im.csr_group:
+            for src in im.sources:
+                if src.domain:
+                    group_domains.setdefault(im.csr_group, set()).add(src.domain)
     for grp, doms in sorted(group_domains.items()):
         if len(doms) > 1:
             res.add_error(
@@ -1944,7 +1993,7 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
 
     # W_RST_DS_MISSING: signal pad with DS port & encode.ds should specify Rst_DS (uses effective_csr_tech)
     for p in ir.pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         cd = ir.effective_csr_tech.io_cells.get(p.cell_type)
         if cd and cd.has_port_path("ports.ds") and (cd.encode.get("ds") or {}) and not p.rst_ds:
@@ -1957,7 +2006,7 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
     # W_AON_SWITCHABLE_BANK: AON signal pad placed in non-AON core supply bank when an AON bank exists
     if any("AON" in b.core_supply_net.upper() for b in ir.io_banks.values()):
         for p in ir.pads:
-            if not p.is_signal_pad or p.power_domain.upper() not in aon_set:
+            if not p.is_signal_pad or p.is_dual_pad_secondary or p.power_domain.upper() not in aon_set:
                 continue
             bank = ir.io_banks.get(p.io_bank)
             if bank and "AON" not in bank.core_supply_net.upper():
@@ -1971,7 +2020,7 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
     dom_hold_pads: dict[str, list[Pad]] = {}
     dom_nohold_pads: dict[str, list[Pad]] = {}
     for p in ir.pads:
-        if not p.is_signal_pad or not p.power_domain or p.power_domain.upper() in aon_set:
+        if not p.is_signal_pad or p.is_dual_pad_secondary or not p.power_domain or p.power_domain.upper() in aon_set:
             continue
         if p.hold_ctrl:
             dom_hold_pads.setdefault(p.power_domain, []).append(p)
@@ -2154,9 +2203,10 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
             res.add_error(
                 "E_SUPPLY_ROLE", name, "Declare each supply_pins entry in supply_roles and exactly one rail per PG cell"
             )
-        if ir.tech.target == "asic" and (not pc.module or not _is_valid_sv_pin_ident(pc.module)):
+        has_phys_mod = bool(pc.module or (pc.module_ns and pc.module_ew))
+        if ir.tech.target == "asic" and not has_phys_mod:
             res.add_error("E_CELL_MODULE", name, "Missing or invalid physical module")
-        elif pc.module and not _is_valid_sv_pin_ident(pc.module):
+        elif pc.module is not None and (not pc.module or not _is_valid_sv_pin_ident(pc.module)):
             res.add_error("E_CELL_MODULE", name, "Invalid physical module")
         for m_attr in ("module_ns", "module_ew"):
             m_val = getattr(pc, m_attr)
@@ -2169,12 +2219,21 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
         if tech is None:
             continue
         for name, cd in tech.io_cells.items():
-            if cd.category == "ana_direct" or tech.target == "fpga" and cd.category == "ana_cell" and not cd.module:
+            has_any_io_mod = bool(cd.module or cd.module_ns or cd.module_ew)
+            if (
+                cd.category == "ana_direct"
+                or tech.target == "fpga"
+                and cd.category == "ana_cell"
+                and not has_any_io_mod
+            ):
                 if cd.bank_net_sinks:
                     res.add_error("E_CELL_PORT", name, "A stub cannot receive bank nets")
                 continue
-            if not cd.module or not is_valid_sv_ident(cd.module):
+            has_io_mod = bool(cd.module or (cd.module_ns and cd.module_ew))
+            if not has_io_mod:
                 res.add_error("E_CELL_MODULE", name, "Missing or invalid module")
+            elif cd.module is not None and (not cd.module or not is_valid_sv_ident(cd.module)):
+                res.add_error("E_CELL_MODULE", name, "Invalid module")
             for m_attr in ("module_ns", "module_ew"):
                 m_val = getattr(cd, m_attr)
                 if m_val is not None and (not m_val or not is_valid_sv_ident(m_val)):
