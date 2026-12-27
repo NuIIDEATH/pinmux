@@ -175,6 +175,8 @@ def emit_manifest(
     }
     if ir.csr_tech is not None:
         meta["csr_tech_file"] = ir.csr_tech.source_file
+    if ir.pkg_variant:
+        meta["pkg_variant"] = ir.pkg_variant
 
     has_aon_stage = "rtl:ret_aon" in design.symbols.artifact_paths
     padring_info: dict[str, Any] = {
@@ -254,7 +256,7 @@ def emit_manifest(
     if "upf" in targets and upf_file is not None:
         managed_files.append(upf_file)
     if "verify" in targets and verify_artifacts:
-        for key in ("formal_func", "safety_assertions", "smoke_tb"):
+        for key in ("formal_func", "safety_assertions", "smoke_tb", "jg_conn", "jg_fpv", "jg_superlint"):
             rel = verify_artifacts.get(key)
             if isinstance(rel, str):
                 managed_files.append(out_root / rel)

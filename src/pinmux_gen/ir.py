@@ -1,4 +1,4 @@
-"""Unified intermediate representation (IR) for pinmux_gen v1.2."""
+"""Unified intermediate representation (IR) for pinmux_gen v1.4."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ VALID_SIDES = VALID_EDGE_SIDES | VALID_CORNER_SIDES
 VALID_RING_ROWS = frozenset({"OUTER", "INNER"})
 VALID_RST_OVR = frozenset({"AUTO", "0", "1"})
 VALID_UPF_VERSIONS = frozenset({"1.0", "2.1"})
+VALID_PAD_ROLES = frozenset({"", "P", "N"})
 
 # Tech-independent enums matching pinmux_pkg.sv
 SLEEP_ENCODE: dict[str, int] = {
@@ -76,16 +77,28 @@ class PhysCellDef(BaseModel):
     """Physical ring helper cell definition (PG/Corner/Breaker/POC)."""
 
     module: str | None = None
+    module_ns: str | None = None
+    module_ew: str | None = None
     kind: str
     supply_pins: list[str] = Field(default_factory=list)
     supply_roles: dict[str, Literal["core_vdd", "core_vss", "io_vdd", "io_vss"]] = Field(default_factory=dict)
     bank_net_drivers: dict[str, str] = Field(default_factory=dict)
+
+    def resolve_module(self, side: str) -> str | None:
+        if side in ("N", "S") and self.module_ns:
+            return self.module_ns
+        if side in ("E", "W") and self.module_ew:
+            return self.module_ew
+        return self.module
 
 
 class IoCellDef(BaseModel):
     """Signal or analog IO cell definition."""
 
     module: str | None = None
+    module_ns: str | None = None
+    module_ew: str | None = None
+    dual_pad: bool = False
     category: str
     voltages: list[str] = Field(default_factory=list)
     fail_safe: bool = False
@@ -98,11 +111,18 @@ class IoCellDef(BaseModel):
     encode: dict[str, dict[str, str]] = Field(default_factory=dict)
     tie_offs: dict[str, str] = Field(default_factory=dict)
 
+    def resolve_module(self, side: str) -> str | None:
+        if side in ("N", "S") and self.module_ns:
+            return self.module_ns
+        if side in ("E", "W") and self.module_ew:
+            return self.module_ew
+        return self.module
+
     def model_post_init(self, __context: Any) -> None:
         for key, entry in self.ports.items():
-            if key == "pull_ports":
+            if key in ("pull_ports", "ds_ports"):
                 if not isinstance(entry, list) or not all(isinstance(v, str) for v in entry):
-                    raise ValueError("pull_ports must be a list of pin names")
+                    raise ValueError(f"{key} must be a list of pin names")
             elif isinstance(entry, dict):
                 width = entry.get("width", 1)
                 if not isinstance(width, int) or isinstance(width, bool) or width < 1 or (key != "ds" and width != 1):
@@ -116,6 +136,8 @@ class IoCellDef(BaseModel):
         """Check dotted path like 'ports.ds' or 'ports.pull_ports'."""
         if path.startswith("ports."):
             key = path.split(".", 1)[1]
+            if key == "ds":
+                return bool(self.port_name("ds")) or bool(self.ports.get("ds_ports"))
             val = self.ports.get(key)
             if isinstance(val, dict):
                 return bool(val.get("name"))
@@ -137,6 +159,8 @@ class IoCellDef(BaseModel):
         return "high"
 
     def port_width(self, key: str) -> int:
+        if key == "ds" and self.ports.get("ds_ports"):
+            return len(self.ports["ds_ports"])
         entry = self.ports.get(key)
         if isinstance(entry, dict) and "width" in entry:
             return int(entry["width"])
@@ -265,6 +289,7 @@ class IoBank(BaseModel):
     core_ground_net: str
     nominal_voltage: str
     max_sso_ratio: int | None = None
+    vsel_ctrl: str = ""
     row_num: int = 0
 
 
@@ -351,6 +376,7 @@ class Pad(BaseModel):
     rst_ana_en_raw: str = ""
     strap_sig: str = ""
     diff_pair: str = ""
+    pad_role: str = ""
     signal_class: str = "GPIO"
     funcs: dict[int, str] = Field(default_factory=dict)
     # Derived properties
@@ -359,6 +385,7 @@ class Pad(BaseModel):
     is_passthrough: bool = False
     has_csr: bool = False
     needs_soft_ret: bool = False
+    is_dual_pad_secondary: bool = False
     dft_mappings: list[DftPinMap] = Field(default_factory=list)
 
     @property
@@ -493,7 +520,7 @@ def get_effective_field_width(field: RegFieldDef, pad: Pad, tech: TechConfig) ->
     width = msb - lsb + 1
     if field.rst_from == "Rst_DS":
         cell_def = tech.io_cells.get(pad.cell_type)
-        if cell_def and cell_def.port_name("ds"):
+        if cell_def and cell_def.has_port_path("ports.ds"):
             return max(1, min(width, cell_def.port_width("ds")))
     return width
 
@@ -503,6 +530,7 @@ class PinmuxIR(BaseModel):
 
     spec_file: str = ""
     spec_sha256: str = ""
+    pkg_variant: str = ""
     input_hashes: dict[str, str] = Field(default_factory=dict)
     global_cfg: GlobalConfig = Field(default_factory=GlobalConfig)
     tech: TechConfig = Field(default_factory=TechConfig)
@@ -545,8 +573,8 @@ class PinmuxIR(BaseModel):
 
     def get_domain_pads(self, domain: str) -> list[Pad]:
         if not self.global_cfg.split_by_domain and domain == "ALL":
-            return [p for p in self.pads if p.is_signal_pad]
-        return [p for p in self.pads if p.is_signal_pad and p.power_domain == domain]
+            return [p for p in self.pads if p.is_signal_pad and not p.is_dual_pad_secondary]
+        return [p for p in self.pads if p.is_signal_pad and not p.is_dual_pad_secondary and p.power_domain == domain]
 
     def get_group_pads(self, csr_group: str) -> list[Pad]:
         return sorted(
@@ -580,7 +608,7 @@ class PinmuxIR(BaseModel):
 
     def to_snapshot_dict(self) -> dict[str, Any]:
         """Serialize IR deterministically for pinmux_spec.snapshot.yaml."""
-        return {
+        snap: dict[str, Any] = {
             "spec_sha256": self.spec_sha256,
             "target": self.tech.target,
             "global": self.global_cfg.model_dump(),
@@ -603,3 +631,6 @@ class PinmuxIR(BaseModel):
             ],
             "in_muxes": {k: v.model_dump() for k, v in sorted(self.in_muxes.items())},
         }
+        if self.pkg_variant:
+            snap["pkg_variant"] = self.pkg_variant
+        return snap

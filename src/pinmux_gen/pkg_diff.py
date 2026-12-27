@@ -41,9 +41,10 @@ def diff_package(
     returned_csv_path: str | Path,
     tech_path: str | Path,
     reg_layout_path: str | Path | None = None,
+    pkg_variant: str | None = None,
 ) -> PkgDiffResult:
     """Verify a package house returned ballmap CSV against the pinmux spec."""
-    ir = parse_spec(spec_path, tech_path, reg_layout_path)
+    ir = parse_spec(spec_path, tech_path, reg_layout_path, pkg_variant=pkg_variant)
     res = PkgDiffResult()
     for code, loc, msg in ir.parse_errors:
         res.issues.append(PkgDiffIssue("ERROR", loc, f"{code}: {msg}"))

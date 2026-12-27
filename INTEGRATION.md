@@ -1,6 +1,6 @@
-# pinmux_gen v1.2.1 Integration Guide
+# pinmux_gen v1.4.0 Integration Guide
 
-This document describes top-level SoC integration, always-on retention wiring, PMU sequencing, Innovus physical handoff verification, and build/recovery workflows for `pinmux_gen` v1.2.1.
+This document describes top-level SoC integration, always-on retention wiring, PMU sequencing, Innovus physical handoff verification, and build/recovery workflows for `pinmux_gen` v1.4.0.
 
 ## Always-On Stage Wiring
 

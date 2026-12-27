@@ -569,6 +569,7 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
                 "core_vdd": bank.core_supply_net,
                 "core_vss": bank.core_ground_net,
                 "max_sso_ratio": bank.max_sso_ratio,
+                "vsel_ctrl": bank.vsel_ctrl,
                 "io_vdd_cnt": io_vdd_cnt,
                 "io_vss_cnt": io_vss_cnt,
                 "pg_pairs": pg_pairs,
@@ -674,8 +675,7 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
     for p in ir.pads:
         rp = design.pad_by_name[p.pad_name]
         cd = ir.tech.io_cells.get(p.cell_type)
-        pc = ir.tech.phys_cells.get(p.cell_type)
-        cell_module = (cd.module if cd else None) or (pc.module if pc else None) or ""
+        cell_module = rp.effective_module or ""
         is_me = p.pad_name in mode_entry_pads
 
         funcs_out: list[dict[str, Any]] = []
@@ -782,6 +782,9 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
                 "analog_sig": p.analog_sig,
                 "strap_sig": p.strap_sig,
                 "diff_pair": p.diff_pair,
+                "pad_role": p.pad_role,
+                "is_dual_pad_secondary": rp.is_dual_pad_secondary,
+                "dual_pad_partner": rp.dual_pad_partner,
                 "has_mux": p.has_mux,
                 "is_passthrough": p.is_passthrough,
                 "rst_func_idx": p.rst_func_idx,
@@ -829,6 +832,7 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
             "chip_name": ir.global_cfg.chip_name,
             "target": ir.tech.target,
             "pkg_style": ir.global_cfg.pkg_style,
+            "pkg_variant": ir.pkg_variant or None,
             "tech_file": ir.tech.source_file,
             "csr_tech_file": ir.csr_tech.source_file if ir.csr_tech is not None else None,
             "spec_sha256": ir.spec_sha256,

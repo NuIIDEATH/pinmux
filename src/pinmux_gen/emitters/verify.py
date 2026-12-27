@@ -8,7 +8,7 @@ from pathlib import Path
 
 from ..elaborator import ElaboratedDesign, ensure_elaborated
 from ..ir import PinmuxIR
-from ..utils import extract_expr_identifiers, make_header, write_text_file
+from ..utils import extract_expr_identifiers, make_header, to_sv_ident, write_text_file
 from .manifest import _ip_ports_for_signal
 
 
@@ -40,11 +40,23 @@ def emit_verify(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> dic
     tb_rel = design.symbols.artifact_paths["verify:smoke_tb"]
     write_text_file(out_root / tb_rel, _emit_smoke_tb(ir))
 
+    jg_conn_rel = design.symbols.artifact_paths["verify:jg_conn"]
+    write_text_file(out_root / jg_conn_rel, _emit_jg_conn(design, ir))
+
+    jg_fpv_rel = design.symbols.artifact_paths["verify:jg_fpv"]
+    write_text_file(out_root / jg_fpv_rel, _emit_jg_fpv(design, ir))
+
+    jg_superlint_rel = design.symbols.artifact_paths["verify:jg_superlint"]
+    write_text_file(out_root / jg_superlint_rel, _emit_jg_superlint(design, ir))
+
     return {
         "formal_func": func_rel,
         "formal_dft": dft_csvs,
         "safety_assertions": assert_rel,
         "smoke_tb": tb_rel,
+        "jg_conn": jg_conn_rel,
+        "jg_fpv": jg_fpv_rel,
+        "jg_superlint": jg_superlint_rel,
     }
 
 
@@ -71,7 +83,7 @@ def _emit_formal_func_csv(ir: PinmuxIR) -> str:
         ]
     )
     for p in ir.pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         cd = ir.tech.io_cells.get(p.cell_type)
         native_od = bool(cd and cd.native_od)
@@ -131,7 +143,7 @@ def _emit_formal_dft_csv(ir: PinmuxIR, mode_name: str) -> str:
     enable_expr = mode.enable_expr if mode else ""
     force_ana_off = "Y" if (mode and mode.force_ana_off) else "N"
     for p in ir.pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         dm = next((d for d in p.dft_mappings if d.mode_name == mode_name), None)
         if dm:
@@ -199,7 +211,7 @@ def _emit_safety_assertions(design: ElaboratedDesign, ir: PinmuxIR | None = None
     modes = ir.get_dft_modes_sorted()
     en_idents = list(design.symbols.dft_enable_idents)
 
-    sig_pads = [p for p in ir.pads if p.is_signal_pad]
+    sig_pads = [p for p in ir.pads if p.is_signal_pad and not p.is_dual_pad_secondary]
     ports: list[str] = []
     used_ports: set[str] = set()
     for ident in en_idents:
@@ -352,6 +364,7 @@ def _emit_smoke_tb(ir: PinmuxIR) -> str:
     dom_insts = "\n".join(
         f"  // Instantiate {d.core_module} and {d.dft_bypass_module} here (pads={d.pad_count})" for d in ir.domains
     )
+    active_pads = [p for p in ir.pads if not p.is_dual_pad_secondary]
     return f"""{hdr}
 `timescale 1ns/1ps
 
@@ -361,7 +374,7 @@ module tb_pinmux_smoke;
   // Instantiate padring_{ir.tech.target} with behavioral pull/tri-state models
 
   initial begin
-    $display("[pinmux_smoke] Chip={ir.global_cfg.chip_name} target={ir.tech.target} pads={len(ir.pads)}");
+    $display("[pinmux_smoke] Chip={ir.global_cfg.chip_name} target={ir.tech.target} pads={len(active_pads)}");
     // TODO: toggle FUNC_SEL, verify Idle_Val qualification gating, and test DFT bypass priorities
     #10;
     $display("[pinmux_smoke] SKIP: no DUT or checks connected");
@@ -370,3 +383,222 @@ module tb_pinmux_smoke;
 
 endmodule : tb_pinmux_smoke
 """
+
+
+def _jg_preamble(ir: PinmuxIR, title: str) -> str:
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=[title])
+    return f"""{hdr.rstrip()}
+set _pmx_hp ""
+if {{[info exists PINMUX_HIER_PREFIX] && $PINMUX_HIER_PREFIX ne ""}} {{
+  set _pmx_hp "[string trimright $PINMUX_HIER_PREFIX /]/"
+}}
+set _pmx_padring [expr {{[info exists PINMUX_PADRING_INST] && $PINMUX_PADRING_INST ne "" ? $PINMUX_PADRING_INST : "{ir.global_cfg.padring_inst}"}}]
+"""
+
+
+def _emit_jg_conn(design: ElaboratedDesign, ir: PinmuxIR) -> str:
+    """Emit JasperGold Connectivity App script (verify/jg_conn.tcl)."""
+    lines = [_jg_preamble(ir, "JasperGold Connectivity App rules (functional + DFT paths)").rstrip(), ""]
+    pat = ir.reg_layout.external_csr_tool.core_cfg_port_pattern
+    in_mux_fld = ir.reg_layout.in_mux_reg.field_name.lower()
+
+    # Collect pre-solved DFT-inactive assignments from elaborated func_base SDC case
+    func_base = next((c for c in design.sdc_cases if c.key == "func_base"), None)
+    func_base_assigns: list[tuple[str, int]] = (
+        [(pin_pat.split("/")[-1], val) for pin_pat, val in func_base.assignments] if func_base is not None else []
+    )
+    dft_cases_by_mode = {c.key.split(":", 1)[1]: c for c in design.sdc_cases if c.key.startswith("dft:")}
+
+    lines.append("# Functional pad connectivity checks")
+    for p in ir.pads:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
+            continue
+        rp = design.pad_by_name[p.pad_name]
+        core_inst = f"${{_pmx_hp}}u_{rp.core_module}"
+        dft_inst = f"${{_pmx_hp}}u_{rp.dft_bypass_module}"
+        pad_port = f"${{_pmx_hp}}${{_pmx_padring}}/{p.pad_name}"
+        warl_map = dict(rp.warl_fields)
+        fs_port = pat.format(reg_lower=p.reg_lower, field_lower="func_sel")
+        ana_port = pat.format(reg_lower=p.reg_lower, field_lower="ana_en")
+        for f_idx, sig_name in p.active_func_entries:
+            if sig_name == "RSVD":
+                continue
+            attr = ir.signal_attrs.get(sig_name)
+            if not attr:
+                continue
+            conds: list[str] = []
+            if p.has_mux and "func_sel" in warl_map:
+                conds.append(f"{core_inst}/{fs_port} == {f_idx}")
+            im = ir.in_muxes.get(sig_name)
+            if im and im.multi_src_mode == "REG_SEL":
+                src = next((s for s in im.sources if s.pad_name == p.pad_name and s.func_idx == f_idx), None)
+                if src is not None:
+                    im_port = pat.format(reg_lower=im.reg_name.lower(), field_lower=in_mux_fld)
+                    conds.append(f"{core_inst}/{im_port} == {src.sel_idx}")
+            if p.pad_kind == "ANA_MIXED" and "ana_en" in warl_map:
+                conds.append(f"{core_inst}/{ana_port} == 0")
+            if p.hold_ctrl:
+                conds.append(f"{dft_inst}/{to_sv_ident(p.hold_ctrl)} == 0")
+            for ident, val in func_base_assigns:
+                conds.append(f"{dft_inst}/{ident} == {val}")
+            cond_expr = " && ".join(conds) if conds else "1"
+
+            ip_ports = _ip_ports_for_signal(sig_name, attr.dir, attr.port_style)
+            for ip_p in ip_ports:
+                if ip_p.endswith("_o"):
+                    src_p, dst_p = f"{core_inst}/{ip_p}", pad_port
+                elif ip_p.endswith("_i"):
+                    src_p, dst_p = pad_port, f"{core_inst}/{ip_p}"
+                else:
+                    continue
+                lines.append(
+                    f'check_conn -add -name "conn_{p.reg_lower}_f{f_idx}_{to_sv_ident(ip_p)}" '
+                    f'-src "{src_p}" -dest "{dst_p}" -cond "{cond_expr}"'
+                )
+
+    lines.append("")
+    lines.append("# DFT bypass connectivity checks")
+    mode_map = {m.mode_name: m for m in ir.dft_modes}
+    for dm in ir.dft_pin_maps:
+        if dm.dft_role not in ("SCAN_CLK", "SCAN_RST", "SCAN_IN", "SCAN_OUT", "SCAN_BI", "MODE_ENTRY"):
+            continue
+        p = ir.get_pad(dm.pad_name)
+        if not p or p.is_dual_pad_secondary:
+            continue
+        rp = design.pad_by_name[p.pad_name]
+        dft_inst = f"${{_pmx_hp}}u_{rp.dft_bypass_module}"
+        pad_port = f"${{_pmx_hp}}${{_pmx_padring}}/{p.pad_name}"
+        dft_case = dft_cases_by_mode.get(dm.mode_name)
+        if dft_case is not None and dft_case.assignments:
+            cond_expr = " && ".join(
+                f"{dft_inst}/{pin_pat.split('/')[-1]} == {val}" for pin_pat, val in dft_case.assignments
+            )
+        else:
+            m_obj = mode_map.get(dm.mode_name)
+            cond_expr = m_obj.enable_expr if m_obj else "1"
+        sig_id = to_sv_ident(dm.dft_sig) if dm.dft_sig else p.reg_lower
+        if dm.dft_role == "SCAN_BI":
+            lines.append(
+                f'check_conn -add -name "dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_in" '
+                f'-src "{pad_port}" -dest "{dft_inst}/{sig_id}_i" -cond "{cond_expr}"'
+            )
+            lines.append(
+                f'check_conn -add -name "dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_out" '
+                f'-src "{dft_inst}/{sig_id}_o" -dest "{pad_port}" '
+                f'-cond "{cond_expr} && {dft_inst}/{sig_id}_oe == 1"'
+            )
+        elif dm.dft_role == "SCAN_OUT":
+            lines.append(
+                f'check_conn -add -name "dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}" '
+                f'-src "{dft_inst}/{sig_id}" -dest "{pad_port}" -cond "{cond_expr}"'
+            )
+        else:
+            lines.append(
+                f'check_conn -add -name "dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}" '
+                f'-src "{pad_port}" -dest "{dft_inst}/{sig_id}" -cond "{cond_expr}"'
+            )
+
+    lines.extend(
+        [
+            "",
+            "prove -all",
+            "report -summary",
+            "unset -nocomplain _pmx_hp _pmx_padring",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _emit_jg_fpv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
+    """Emit JasperGold FPV App script (verify/jg_fpv.tcl) for S1-S4 safety invariants."""
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=["JasperGold FPV App script for S1-S4 safety proofs"])
+    rtl_files = ["pinmux_pkg.sv"]
+    for dom in ir.domains:
+        rtl_files.append(f"{dom.core_module}.sv")
+        rtl_files.append(f"{dom.dft_bypass_module}.sv")
+    has_ret_aon = "rtl:ret_aon" in design.symbols.artifact_paths
+    if has_ret_aon:
+        rtl_files.append("pinmux_ret_aon.sv")
+
+    file_items = " ".join(f'"${{_pmx_rtl_dir}}/{f}"' for f in rtl_files)
+    file_items += ' "${_pmx_verify_dir}/pinmux_safety_assertions.sv"'
+
+    lines = [
+        hdr.rstrip(),
+        'set _pmx_rtl_dir [expr {[info exists PINMUX_RTL_DIR] && $PINMUX_RTL_DIR ne "" ? [string trimright $PINMUX_RTL_DIR /] : "rtl"}]',
+        'set _pmx_verify_dir [expr {[info exists PINMUX_VERIFY_DIR] && $PINMUX_VERIFY_DIR ne "" ? [string trimright $PINMUX_VERIFY_DIR /] : "verify"}]',
+        'set _pmx_fpv_top [expr {[info exists PINMUX_FPV_TOP] && $PINMUX_FPV_TOP ne "" ? $PINMUX_FPV_TOP : "pinmux_top"}]',
+        "",
+        "# Instantiate or bind pinmux_safety_assertions inside ${PINMUX_FPV_TOP} (e.g. via SV bind file)",
+        f"analyze -sv12 +define+FORMAL [list {file_items}]",
+        'elaborate -top "${_pmx_fpv_top}"',
+        "clock -none",
+        "reset -none",
+    ]
+    if has_ret_aon:
+        lines.append("# Optional reset for pinmux_ret_aon sequential proof:")
+        lines.append("# reset -expression {!rst_n}")
+    lines.extend(
+        [
+            "prove -all",
+            "report -summary",
+            "unset -nocomplain _pmx_rtl_dir _pmx_verify_dir _pmx_fpv_top",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def _emit_jg_superlint(design: ElaboratedDesign, ir: PinmuxIR) -> str:
+    """Emit JasperGold Superlint App script (verify/jg_superlint.tcl) with targeted waivers."""
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=["JasperGold Superlint App script with RTL waivers"])
+    rtl_mods: list[str] = ["pinmux_pkg"]
+    rtl_files: list[str] = ["pinmux_pkg.sv"]
+    for dom in ir.domains:
+        rtl_mods.extend([dom.core_module, dom.dft_bypass_module])
+        rtl_files.extend([f"{dom.core_module}.sv", f"{dom.dft_bypass_module}.sv"])
+    has_ret_aon = "rtl:ret_aon" in design.symbols.artifact_paths
+    if has_ret_aon:
+        rtl_mods.append("pinmux_ret_aon")
+        rtl_files.append("pinmux_ret_aon.sv")
+    if ir.global_cfg.split_by_side:
+        for side in design.active_padring_sides:
+            sm = f"padring_{ir.tech.target}_{side.lower()}"
+            rtl_mods.append(sm)
+            rtl_files.append(f"{sm}.sv")
+    pr_mod = f"padring_{ir.tech.target}"
+    rtl_mods.append(pr_mod)
+    rtl_files.append(f"{pr_mod}.sv")
+
+    file_items = " ".join(f'"${{_pmx_rtl_dir}}/{f}"' for f in rtl_files)
+    lines = [
+        hdr.rstrip(),
+        'set _pmx_rtl_dir [expr {[info exists PINMUX_RTL_DIR] && $PINMUX_RTL_DIR ne "" ? [string trimright $PINMUX_RTL_DIR /] : "rtl"}]',
+        'set _pmx_sl_top [expr {[info exists PINMUX_SUPERLINT_TOP] && $PINMUX_SUPERLINT_TOP ne "" ? $PINMUX_SUPERLINT_TOP : "pinmux_top"}]',
+        "",
+        "config_rtlds -rule -enable -domain {LINT}",
+        f"analyze -sv12 [list {file_items}]",
+        'elaborate -top "${_pmx_sl_top}"',
+        "",
+        "# Targeted waivers for intentional RTL constructs",
+    ]
+    if has_ret_aon:
+        lines.append(
+            'check_superlint -waiver -add -name "waive_ret_aon_latch" -tag {LAT_NR_MXCS INF_LB_LATCH} '
+            '-module "pinmux_ret_aon" -comment "Intentional clockless AON retention always_latch"'
+        )
+    for mod in rtl_mods:
+        if mod == "pinmux_pkg":
+            continue
+        lines.append(
+            f'check_superlint -waiver -add -name "waive_unused_{mod}" -tag {{WIR_NO_READ}} '
+            f'-module "{mod}" -signal "_unused_ok" -comment "Intentional reduction sink for unused ports"'
+        )
+    lines.extend(
+        [
+            "",
+            "check_superlint -extract",
+            "report -summary",
+            "unset -nocomplain _pmx_rtl_dir _pmx_sl_top",
+        ]
+    )
+    return "\n".join(lines) + "\n"

@@ -333,6 +333,7 @@ def parse_spec(
     tech_path: str | Path,
     reg_layout_path: str | Path | None = None,
     csr_tech_path: str | Path | None = None,
+    pkg_variant: str | None = None,
 ) -> PinmuxIR:
     """Parse Excel spec + YAML configs into a unified PinmuxIR."""
     spec_file = Path(spec_path)
@@ -341,6 +342,7 @@ def parse_spec(
     effective_csr_tech = csr_tech if csr_tech is not None else tech
     reg_layout = load_reg_layout(reg_layout_path)
     spec_hash = sha256_file(spec_file)
+    pkg_var = pkg_variant.strip() if pkg_variant else ""
 
     wb = openpyxl.load_workbook(spec_file, data_only=False)
     parse_errors: list[tuple[str, str, str]] = []
@@ -428,6 +430,7 @@ def parse_spec(
                 if sso_raw
                 else None
             ),
+            vsel_ctrl=_cell_str(rec.get("Vsel_Ctrl")),
             row_num=row_num,
         )
 
@@ -555,6 +558,22 @@ def parse_spec(
             func_cols.append((index, h))
     func_cols.sort(key=lambda x: x[0])
 
+    # Optional multi-package bond-out column: Ball_No_<pkg>
+    ball_col_key = "Ball_No"
+    if pkg_var:
+        target_col = f"ball_no_{pkg_var}".lower()
+        matched_ball_col = next((h for h in p_headers if h.lower() == target_col), None)
+        if matched_ball_col is not None:
+            ball_col_key = matched_ball_col
+        else:
+            parse_errors.append(
+                (
+                    "E_PKG_COL_MISSING",
+                    "01_PinList!row1",
+                    f"Missing package column 'Ball_No_{pkg_var}' for --pkg {pkg_var}",
+                )
+            )
+
     pads: list[Pad] = []
     signal_attrs: dict[str, SignalAttr] = {}
 
@@ -608,13 +627,17 @@ def parse_spec(
 
         rst_func_raw = _cell_str(rec.get("Rst_Func"))
         rst_func_idx = _resolve_rst_func_idx(rst_func_raw, funcs)
+        cell_type_val = _cell_str(rec.get("Cell_Type"))
+        pad_role_val = (_cell_str(rec.get("Pad_Role")) or "").upper()
+        phys_cd = tech.io_cells.get(cell_type_val)
+        is_dual_sec = bool(phys_cd and phys_cd.dual_pad and pad_role_val == "N")
 
         pad_obj = Pad(
             ring_order=ring_order,
             row_num=row_num,
             pad_name=pad_name,
             pad_kind=pad_kind,
-            ball_no=_cell_str(rec.get("Ball_No")),
+            ball_no=_cell_str(rec.get(ball_col_key)),
             side=(_cell_str(rec.get("Side")) or "N").upper(),
             ring_row=(_cell_str(rec.get("Ring_Row")) or "OUTER").upper(),
             bump_coord=_cell_str(rec.get("Bump_Coord")),
@@ -622,7 +645,7 @@ def parse_spec(
             power_domain=power_domain,
             csr_group=csr_group,
             io_voltage=_cell_str(rec.get("IO_Voltage")),
-            cell_type=_cell_str(rec.get("Cell_Type")),
+            cell_type=cell_type_val,
             reg_offset=reg_offset,
             reg_offset_manual=reg_offset_manual,
             rst_func_raw=rst_func_raw,
@@ -644,16 +667,18 @@ def parse_spec(
             rst_ana_en_raw=_cell_str(rec.get("Rst_Ana_En")),
             strap_sig=_cell_str(rec.get("Strap_Sig")),
             diff_pair=_cell_str(rec.get("Diff_Pair")),
+            pad_role=pad_role_val,
             signal_class=_cell_str(rec.get("Signal_Class")) or "GPIO",
             funcs=funcs,
             has_mux=has_mux,
             has_func=has_func,
             is_passthrough=is_passthrough,
+            is_dual_pad_secondary=is_dual_sec,
         )
         pad_obj.dft_mappings = [m for m in dft_pin_maps if m.pad_name == pad_name]
 
         # Unified WARL-driven CSR allocation (never emits empty registers)
-        if not pad_obj.is_signal_pad:
+        if not pad_obj.is_signal_pad or pad_obj.is_dual_pad_secondary:
             pad_obj.has_csr = False
         elif reg_layout.pad_reg_fields:
             if reg_layout.external_csr_tool.omitted_field_policy == "ro_zero":
@@ -668,6 +693,7 @@ def parse_spec(
         hold_cell_def = effective_csr_tech.io_cells.get(pad_obj.cell_type)
         if (
             pad_obj.is_signal_pad
+            and not pad_obj.is_dual_pad_secondary
             and (
                 pad_obj.hold_ctrl
                 or any(
@@ -698,6 +724,7 @@ def parse_spec(
     return PinmuxIR(
         spec_file=str(spec_file),
         spec_sha256=spec_hash,
+        pkg_variant=pkg_var,
         input_hashes={
             "workbook": spec_hash,
             "tech": sha256_file(tech_path),
@@ -705,6 +732,7 @@ def parse_spec(
             "reg_layout": sha256_file(reg_layout_path)
             if reg_layout_path
             else hashlib.sha256(reg_layout.model_dump_json().encode()).hexdigest(),
+            "pkg_variant": pkg_var,
         },
         global_cfg=global_cfg,
         tech=tech,
@@ -854,7 +882,7 @@ def _build_bank_poc_nets(
                     key = (p.io_bank, net_suffix)
                     drivers_raw.setdefault(key, []).append(p)
                     driver_pin_map.setdefault(key, drv_pin)
-        elif p.cell_type in tech.io_cells:
+        elif p.cell_type in tech.io_cells and not p.is_dual_pad_secondary:
             ic = tech.io_cells[p.cell_type]
             if ic.bank_net_sinks:
                 for net_suffix in ic.bank_net_sinks.values():
@@ -885,7 +913,7 @@ def _build_domains(pads: list[Pad], in_muxes: dict[str, InMux], global_cfg: Glob
             {p.csr_group for p in pads if p.has_csr and p.csr_group}
             | {m.csr_group for m in in_muxes.values() if m.multi_src_mode == "REG_SEL" and m.csr_group}
         )
-        sig_pads = [p for p in pads if p.is_signal_pad]
+        sig_pads = [p for p in pads if p.is_signal_pad and not p.is_dual_pad_secondary]
         im_sigs = sorted(in_muxes.keys())
         return [
             DomainInfo(
@@ -898,10 +926,12 @@ def _build_domains(pads: list[Pad], in_muxes: dict[str, InMux], global_cfg: Glob
             )
         ]
 
-    domain_names = sorted({p.power_domain for p in pads if p.is_signal_pad and p.power_domain})
+    domain_names = sorted(
+        {p.power_domain for p in pads if p.is_signal_pad and not p.is_dual_pad_secondary and p.power_domain}
+    )
     out: list[DomainInfo] = []
     for dname in domain_names:
-        d_pads = [p for p in pads if p.is_signal_pad and p.power_domain == dname]
+        d_pads = [p for p in pads if p.is_signal_pad and not p.is_dual_pad_secondary and p.power_domain == dname]
         csr_groups = sorted(
             {p.csr_group for p in d_pads if p.has_csr and p.csr_group}
             | {

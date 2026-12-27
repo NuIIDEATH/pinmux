@@ -7,7 +7,7 @@
 
 ---
 
-## v1.2.1 Integration Notes
+## v1.4.0 Integration Notes
 
 Follow the [Integration Guide](INTEGRATION.md) to place `pinmux_ret_aon` between domain-exit isolation and the padring, and provide an independent `pmu_save_<domain>` control for each switchable domain. Custom physical library definitions must declare `supply_roles` for every power/ground pin. Staggered dual-row placement, POC hookup, and Innovus database verification callbacks are documented in the same guide.
 
@@ -21,7 +21,7 @@ The generator records input, source, and artifact digests, and refuses to overwr
   - `pinmux_pkg.sv`: Global enums and technology-independent attribute types.
   - `pinmux_core_{domain}.sv`: Per-domain functional muxing, automatic single-`Func0` passthrough, input qualification gating, multi-source `IN_MUX` (`REG_SEL` / `PRI_ORDER`), balanced-binary `CKMUX` trees, native/virtual open-drain (OD), and strap bypass.
   - `dft_pad_bypass_{domain}.sv`: 6-level priority override chain (`IDDQ > SCAN > ATB > sleep retention > software override > functional`) with analog anti-crowbar interlock, compound boolean `Enable_Expr`, shared multi-pad DFT signals, `rtl_mux` / `port_hook` modes, and dynamic `SLEEP_MODE` with hardware `RTE` / DFT penetration control.
-  - `padring_{target}.sv` (and optional `pinmux_ret_aon.sv`): Supports `split_by_side` with cross-side POC net promotion, `pg_in_rtl` toggle, full pin polarity adaptation (`active: low/high`), and `tie_offs`; passes Verilator `-Wall` with zero `UNDRIVEN` / `UNUSEDSIGNAL` waivers on generated RTL.
+  - `padring_{target}.sv` (and optional `pinmux_ret_aon.sv`): Supports `split_by_side` with cross-side POC net promotion, `pg_in_rtl` toggle, full pin polarity adaptation (`active: low/high`), `tie_offs`, orientation-sensitive cells (`module_ns` / `module_ew` for `_H`/`_V`), discrete drive-strength pins (`ds_ports`), dynamic dual-voltage control (`ports.vsel` / `Vsel_Ctrl`), and dual-pad single-cell folding (`dual_pad: true`, `pad_p`/`pad_n`, `Pad_Role=P/N`); passes Verilator `-Wall` with zero `UNDRIVEN` / `UNUSEDSIGNAL` waivers on generated RTL.
 - **SystemRDL 2.0 CSR Export & ASIC/FPGA Isomorphism**:
   - Generates per-`CSR_Group` `.rdl` files (compatible with PeakRDL and external `csr_gen` flows) with static WARL pruning, SystemRDL keyword escaping, dynamic `DS` bit-width matching, and shared `sleep_mode_e` enums.
   - Supports `--tech pad_tech_fpga.yaml --csr-tech pad_tech_asic.yaml` so FPGA prototypes share byte-identical CSR layouts with ASIC tapeout without modifying the Excel spec.
@@ -29,8 +29,8 @@ The generator records input, source, and artifact digests, and refuses to overwr
   - **Portable SDC**: Base functional case analysis, static config/strap `-through` false paths, DFT mode constraints, and multi-scenario functional timing cases.
   - **UPF Fragment**: Emits IEEE 1801 UPF 2.1 by default (`set_port_attributes -driver_supply/-receiver_supply`, `connect_supply_net`, and `set_isolation` with `-location parent -isolation_supply_set SS_AON` and independent isolation signals), with optional `upf_version=1.0` support.
   - **PnR Scripts**: Dialect-pure Synopsys (DC/ICC2) and Cadence (Genus/Innovus Common UI) preserve scripts (`dont_touch` + `ungroup` in `synth`, `size_only` in `pnr`), supporting `wire_bond_single`, `wire_bond_staggered`, and `flip_chip` plus `innovus_check.tcl` database verification hooks.
-  - **Formal & Simulation Verification**: Point-to-point connectivity truth tables (`formal_conn_*.csv`) and generated `verify/pinmux_safety_assertions.sv` (S1-S4 hardware safety invariant checker compatible with both `iverilog` and `FORMAL`).
-  - **Package & Hardware Handoff**: `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx`, and `diff-pkg` round-trip validation for returned package ballmaps (blocking cross-bank swaps, split diff pairs, tampered analog pins, and duplicate balls).
+  - **Formal & Simulation Verification**: Point-to-point connectivity truth tables (`formal_conn_*.csv`), generated `verify/pinmux_safety_assertions.sv` (S1-S4 hardware safety invariant checker compatible with both `iverilog` and `FORMAL`), and JasperGold signoff Tcl scripts (`jg_conn.tcl`, `jg_fpv.tcl`, `jg_superlint.tcl`).
+  - **Package & Hardware Handoff**: `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx`, multi-package bond-out variants (`--pkg <name>` reading `Ball_No_<pkg>` with byte-identical RTL/CSR), and `diff-pkg` round-trip validation for returned package ballmaps (blocking cross-bank swaps, split diff pairs, tampered analog pins, and duplicate balls).
   - **Interactive Offline HTML Viewer**: Zero-dependency standalone `html/pinmux_viewer.html` (`--targets html`) with interactive Wire-Bond/Flip-Chip die ring canvas, mode-perspective switching (`POR`/`Func`/`Sleep`/`DFT`/`Timing`), live search, 32-bit WARL CSR bit-field bar, sortable table, and SVG/CSV export.
 - **Byte-Level Determinism**: Consecutive runs produce byte-identical SHA-256 digests across all outputs (including `.xlsx`).
 
@@ -107,8 +107,9 @@ pinmux_gen gen \
 ```
 
 > Optional flags:
-> - `--reg-layout config/reg_layout.yaml`: Custom register field layout (defaults to the built-in 11-field v1.2 layout when omitted).
-> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,manifest`: Select specific output targets.
+> - `--reg-layout config/reg_layout.yaml`: Custom register field layout (defaults to the built-in 11-field layout when omitted).
+> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,html,manifest`: Select specific output targets.
+> - `--pkg <name>`: Select a multi-package bond-out variant (reads `Ball_No_<name>` in `01_PinList`, e.g., `--pkg QFN64` or `--pkg BGA144`, while keeping RTL/CSR identical).
 > - `--run-csr`: Invoke an external CSR generator (resolved via `reg_layout.yaml` -> `CSR_GEN_PATH` env var -> `csr_gen` on `PATH` -> `python3 -m csr_gen`).
 
 ### 5. FPGA Prototype Generation (ASIC-Isomorphic CSRs)
@@ -182,7 +183,10 @@ out/
 │   ├── formal_conn_func.csv
 │   ├── formal_conn_<mode>.csv
 │   ├── pinmux_safety_assertions.sv
-│   └── tb_pinmux_smoke.sv
+│   ├── tb_pinmux_smoke.sv
+│   ├── jg_conn.tcl                    # JasperGold Connectivity App rules
+│   ├── jg_fpv.tcl                     # JasperGold FPV S1-S4 proof script
+│   └── jg_superlint.tcl               # JasperGold Superlint script with waivers
 ├── pkg_pcb/
 │   ├── pkg_pinmap.csv
 │   ├── pcb_symbol_pins.csv

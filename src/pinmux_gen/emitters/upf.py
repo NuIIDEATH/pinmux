@@ -59,12 +59,14 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
         if not bank:
             continue
         rp = design.pad_by_name[p.pad_name]
+        if rp.is_dual_pad_secondary or not rp.effective_module:
+            continue
         inst = f"${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{rp.padring_inst_rel}"
         if p.is_phys_pad:
             if not ir.global_cfg.pg_in_rtl:
                 continue
             pc = ir.tech.phys_cells.get(p.cell_type)
-            if not pc or not pc.module or not pc.supply_pins:
+            if not pc or not pc.supply_pins:
                 continue
             for sp_pin in pc.supply_pins:
                 net = bank.supply_net(pc.supply_roles[sp_pin])
@@ -72,7 +74,7 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
             continue
 
         cd = ir.tech.io_cells.get(p.cell_type)
-        if not cd or not cd.module:
+        if not cd:
             continue
         for role, pin in sorted(cd.supply_pins.items()):
             lines.append(f'connect_supply_net {bank.supply_net(role)} -ports [list "{inst}/{pin}"]')
@@ -93,6 +95,8 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
         if not p.is_signal_pad or p.power_domain.upper() in aon_set:
             continue
         rp = design.pad_by_name[p.pad_name]
+        if rp.is_dual_pad_secondary:
+            continue
         if not p.hold_ctrl:
             lines.append(f"# WARNING: unisolated non-AON pad {p.pad_name} (domain={p.power_domain}) has no Hold_Ctrl")
             continue

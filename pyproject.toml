@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "pinmux-gen"
-version = "1.3.0"
+version = "1.4.0"
 description = "SoC Pinmux compiler (Excel/YAML -> IR -> Linter -> RTL/SystemRDL/PnR/SDC/UPF/Verify/PCB/Manifest)"
 readme = "README.md"
 license = { text = "MIT" }

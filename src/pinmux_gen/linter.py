@@ -1,4 +1,4 @@
-"""Static rule checker (Spec Linter) for pinmux_gen v1.2."""
+"""Static rule checker (Spec Linter) for pinmux_gen v1.4."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from .ir import (
     VALID_MULTI_SRC_MODES,
     VALID_OE_POLS,
     VALID_PAD_KINDS,
+    VALID_PAD_ROLES,
     VALID_PKG_STYLES,
     VALID_PORT_STYLES,
     VALID_RING_ROWS,
@@ -121,6 +122,7 @@ def lint_ir(ir: PinmuxIR) -> LintResult:
     _check_enums_and_format(ir, res)
     _check_uniqueness_and_collisions(ir, res)
     _check_diff_pairs(ir, res)
+    _check_dual_pad_rules(ir, res)
     _check_tech_and_voltage(ir, res)
     _check_funcs_and_signals(ir, res)
     _check_bank_poc_closure(ir, res)
@@ -398,6 +400,8 @@ def _check_enums_and_format(ir: PinmuxIR, res: LintResult) -> None:
             )
         if p.ring_row not in VALID_RING_ROWS:
             res.add_error("E_ENUM_INVALID", loc, f"Invalid Ring_Row '{p.ring_row}'")
+        if p.pad_role not in VALID_PAD_ROLES:
+            res.add_error("E_ENUM_INVALID", loc, f"Invalid Pad_Role '{p.pad_role}' (must be empty, P, or N)")
         if p.sleep_mode not in VALID_SLEEP_MODES:
             res.add_error("E_ENUM_INVALID", loc, f"Invalid Sleep_Mode '{p.sleep_mode}'")
         if p.rst_ie not in VALID_RST_OVR:
@@ -447,6 +451,16 @@ def _check_enums_and_format(ir: PinmuxIR, res: LintResult) -> None:
                     res.add_error("E_BUMP_COORD_INVALID", loc, f"Invalid Bump_Coord '{p.bump_coord}' (expected 'x,y')")
             elif p.pad_kind in ("DIGITAL", "ANA_MIXED", "ANA_CELL", "ANA_DIRECT", "PG") and p.ball_no.upper() != "NC":
                 res.add_warning("W_BUMP_COORD_MISSING", loc, f"Flip-chip pad '{p.pad_name}' has empty Bump_Coord")
+
+    for bank_name, bank in sorted(ir.io_banks.items()):
+        if bank.vsel_ctrl and (
+            not _RAW_SIG_IDENT_RE.match(bank.vsel_ctrl) or not is_valid_sv_ident(to_sv_ident(bank.vsel_ctrl))
+        ):
+            res.add_error(
+                "E_IDENT_INVALID",
+                f"05_IoBanks!row{bank.row_num}:{bank_name}",
+                f"Vsel_Ctrl '{bank.vsel_ctrl}' is not a valid SV identifier",
+            )
 
     hold_ports: set[str] = {to_sv_ident(p.hold_ctrl) for p in ir.pads if p.is_signal_pad and p.hold_ctrl}
     iso_ports: set[str] = set()
@@ -788,6 +802,104 @@ def _check_diff_pairs(ir: PinmuxIR, res: LintResult) -> None:
                 )
 
 
+def _check_dual_pad_rules(ir: PinmuxIR, res: LintResult) -> None:
+    """Validate dual_pad cell pairing (Diff_Pair, Pad_Role P/N, same bank/side/domain, no secondary control)."""
+    dp_groups: dict[str, list[Pad]] = {}
+    for p in ir.pads:
+        cd = ir.tech.io_cells.get(p.cell_type)
+        is_dual = bool(cd and cd.dual_pad)
+        if is_dual and not p.diff_pair:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                _pad_loc(p),
+                f"Dual-pad cell '{p.cell_type}' on '{p.pad_name}' must specify Diff_Pair",
+            )
+        if p.diff_pair:
+            dp_groups.setdefault(p.diff_pair, []).append(p)
+
+    for dp_name, members in sorted(dp_groups.items()):
+        dual_members = [m for m in members if (cd := ir.tech.io_cells.get(m.cell_type)) and cd.dual_pad]
+        if not dual_members:
+            continue
+        loc = _pad_loc(members[0])
+        if len(members) != 2:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' must have exactly 2 pads, got {len(members)}",
+            )
+            continue
+        if len({m.cell_type for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' members must share the same Cell_Type",
+            )
+        if len({m.pad_kind for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' members must share the same Pad_Kind",
+            )
+        if len({m.side for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' members must share the same Side",
+            )
+        if len({m.io_bank for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' members must share the same IO_Bank",
+            )
+        if len({m.power_domain for m in members}) != 1:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' members must share the same Power_Domain",
+            )
+        roles = {m.pad_role for m in members}
+        if roles != {"P", "N"}:
+            res.add_error(
+                "E_DUAL_PAD_INVALID",
+                loc,
+                f"Dual-pad Diff_Pair '{dp_name}' must have exactly one Pad_Role='P' and one 'N', got {sorted(roles)}",
+            )
+        for m in members:
+            if m.pad_role == "N":
+                if m.active_func_entries:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define Func* mappings",
+                    )
+                if m.reg_offset_manual:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define manual Reg_Offset",
+                    )
+                if m.dft_mappings:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define DFT mappings",
+                    )
+                if m.hold_ctrl or m.iso_ctrl or m.sleep_mode != "NONE":
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define Hold_Ctrl, Iso_Ctrl, or Sleep_Mode",
+                    )
+                if m.strap_sig:
+                    res.add_error(
+                        "E_DUAL_PAD_INVALID",
+                        _pad_loc(m),
+                        f"Dual-pad secondary pad '{m.pad_name}' (Pad_Role=N) must not define Strap_Sig",
+                    )
+
+
 def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
     _check_libraries(ir, res)
     ds_field_w = get_reg_field_width(ir.reg_layout, "DS", 3)
@@ -835,12 +947,23 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                 f"IO_Voltage '{p.io_voltage}' not supported by Cell_Type '{p.cell_type}' ({cell_def.voltages})",
             )
 
-        if cell_def.port_name("ds") and cell_def.port_width("ds") > ds_field_w:
+        if cell_def.has_port_path("ports.ds") and cell_def.port_width("ds") > ds_field_w:
             res.add_error(
                 "E_DS_WIDTH_OVERFLOW",
                 _pad_loc(p),
                 f"Cell '{p.cell_type}' DS port width ({cell_def.port_width('ds')}) exceeds CSR DS field width ({ds_field_w})",
             )
+
+        if cell_def.port_name("vsel"):
+            has_vdet_sink = any(
+                "vdet" in suf.lower() or "vsel" in suf.lower() for suf in cell_def.bank_net_sinks.values()
+            )
+            if not (bank and bank.vsel_ctrl) and not has_vdet_sink:
+                res.add_error(
+                    "E_VSEL_UNCONNECTED",
+                    _pad_loc(p),
+                    f"Cell '{p.cell_type}' defines ports.vsel but bank '{p.io_bank}' has no Vsel_Ctrl or POC/VDET sink",
+                )
 
         pull_ports = cell_def.ports.get("pull_ports") or []
         if pull_ports:
@@ -885,7 +1008,7 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                     f"IO Cell_Type '{p.cell_type}' not found in csr_tech io_cells",
                 )
             else:
-                if csr_cdef.port_name("ds") and csr_cdef.port_width("ds") > ds_field_w:
+                if csr_cdef.has_port_path("ports.ds") and csr_cdef.port_width("ds") > ds_field_w:
                     res.add_error(
                         "E_DS_WIDTH_OVERFLOW",
                         _pad_loc(p),
@@ -1824,7 +1947,7 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
         if not p.is_signal_pad:
             continue
         cd = ir.effective_csr_tech.io_cells.get(p.cell_type)
-        if cd and cd.port_name("ds") and (cd.encode.get("ds") or {}) and not p.rst_ds:
+        if cd and cd.has_port_path("ports.ds") and (cd.encode.get("ds") or {}) and not p.rst_ds:
             res.add_warning(
                 "W_RST_DS_MISSING",
                 _pad_loc(p),
@@ -1832,7 +1955,6 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
             )
 
     # W_AON_SWITCHABLE_BANK: AON signal pad placed in non-AON core supply bank when an AON bank exists
-    aon_set = {d.upper() for d in ir.global_cfg.aon_domains}
     if any("AON" in b.core_supply_net.upper() for b in ir.io_banks.values()):
         for p in ir.pads:
             if not p.is_signal_pad or p.power_domain.upper() not in aon_set:
@@ -2036,6 +2158,10 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
             res.add_error("E_CELL_MODULE", name, "Missing or invalid physical module")
         elif pc.module and not _is_valid_sv_pin_ident(pc.module):
             res.add_error("E_CELL_MODULE", name, "Invalid physical module")
+        for m_attr in ("module_ns", "module_ew"):
+            m_val = getattr(pc, m_attr)
+            if m_val is not None and (not m_val or not _is_valid_sv_pin_ident(m_val)):
+                res.add_error("E_CELL_MODULE", name, f"Invalid physical {m_attr} '{m_val}'")
         for pin, suffix in pc.bank_net_drivers.items():
             if not _is_valid_sv_pin_ident(pin) or not _is_valid_sv_pin_ident(suffix):
                 res.add_error("E_CELL_PORT", name, f"Invalid bank_net_drivers entry '{pin}': '{suffix}'")
@@ -2049,9 +2175,13 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
                 continue
             if not cd.module or not is_valid_sv_ident(cd.module):
                 res.add_error("E_CELL_MODULE", name, "Missing or invalid module")
+            for m_attr in ("module_ns", "module_ew"):
+                m_val = getattr(cd, m_attr)
+                if m_val is not None and (not m_val or not is_valid_sv_ident(m_val)):
+                    res.add_error("E_CELL_MODULE", name, f"Invalid {m_attr} '{m_val}'")
             if not set(cd.supply_pins) <= rails or len(set(cd.supply_pins.values())) != len(cd.supply_pins):
                 res.add_error("E_SUPPLY_ROLE", name, "Invalid or duplicated supply pin")
-            required = {"pad"}
+            required = {"pad_p", "pad_n"} if cd.dual_pad else {"pad"}
             if cd.category in ("digital_bi", "mixed_ana", "digital_in"):
                 required.add("c")
                 if tech.target == "asic":
@@ -2063,11 +2193,14 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
             for key in sorted(required):
                 if not cd.port_name(key):
                     res.add_error("E_CELL_PORT", name, f"Missing required port {key}")
+            if cd.port_name("ds") and cd.ports.get("ds_ports"):
+                res.add_error("E_CELL_PORT", name, "Cell must not define both ports.ds and ports.ds_ports")
             for key in cd.ports:
                 if cd.port_active(key) not in ("low", "high"):
                     res.add_error("E_CELL_PORT", name, f"Invalid polarity for {key}")
             pin_names = [cd.port_name(k) for k in cd.ports if cd.port_name(k)]
             pin_names.extend(cd.ports.get("pull_ports") or [])
+            pin_names.extend(cd.ports.get("ds_ports") or [])
             pin_names.extend(cd.tie_offs)
             pin_names.extend(cd.bank_net_sinks)
             pin_names.extend(cd.supply_pins.values())
@@ -2083,10 +2216,11 @@ def _check_libraries(ir: PinmuxIR, res: LintResult) -> None:
                 not isinstance(pin, str) or not re.fullmatch("[a-zA-Z_][a-zA-Z_0-9]*", pin) for pin in pin_names
             ) or len(pin_names) != len(set(pin_names)):
                 res.add_error("E_CELL_PORT", name, "Invalid or duplicate cell pin")
-            if cd.port_name("ds"):
+            if cd.has_port_path("ports.ds"):
                 width = cd.port_width("ds")
-                if not 1 <= width <= 3 or not cd.encode.get("ds"):
-                    res.add_error("E_TECH_DS", name, "DS requires width 1..3 and encodings")
+                ds_field_w = get_reg_field_width(ir.reg_layout, "DS", 3)
+                if not 1 <= width <= 3 or width > ds_field_w or not cd.encode.get("ds"):
+                    res.add_error("E_TECH_DS", name, "DS requires width 1..3 (<= CSR DS width) and encodings")
                     continue
                 for label, lit in cd.encode["ds"].items():
                     try:

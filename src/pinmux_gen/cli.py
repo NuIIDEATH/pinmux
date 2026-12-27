@@ -1,4 +1,4 @@
-"""CLI entrypoint for pinmux_gen v1.2."""
+"""CLI entrypoint for pinmux_gen v1.4."""
 
 from __future__ import annotations
 
@@ -89,11 +89,14 @@ def cmd_init_excel(tech: Path, out_path: Path, with_examples: bool, force: bool)
 @click.option(
     "--reg-layout", type=click.Path(exists=True, path_type=Path), default=None, help="Path to reg_layout.yaml"
 )
+@click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
 @click.option("--strict", is_flag=True, help="Treat warnings as errors")
-def cmd_lint(spec: Path, tech: Path, csr_tech: Path | None, reg_layout: Path | None, strict: bool) -> None:
+def cmd_lint(
+    spec: Path, tech: Path, csr_tech: Path | None, reg_layout: Path | None, pkg: str | None, strict: bool
+) -> None:
     """Run static Spec Linter rules."""
     try:
-        ir = parse_spec(spec, tech, reg_layout, csr_tech)
+        ir = parse_spec(spec, tech, reg_layout, csr_tech, pkg_variant=pkg)
     except _CLI_INPUT_ERRORS as exc:
         click.echo(f"ERROR: {exc}", err=True)
         sys.exit(1)
@@ -122,6 +125,7 @@ def cmd_lint(spec: Path, tech: Path, csr_tech: Path | None, reg_layout: Path | N
 @click.option(
     "--targets", default="all", help="Comma-separated targets: rtl,csr,pnr,sdc,upf,verify,pkg_pcb,html,manifest,all"
 )
+@click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
 @click.option("--run-csr", is_flag=True, help="Invoke external csr_gen tool after emitting SystemRDL")
 @click.option("--strict", is_flag=True, help="Treat lint warnings as errors")
 def cmd_gen(
@@ -131,6 +135,7 @@ def cmd_gen(
     reg_layout: Path | None,
     out_dir: Path,
     targets: str,
+    pkg: str | None,
     run_csr: bool,
     strict: bool,
 ) -> None:
@@ -149,7 +154,7 @@ def cmd_gen(
         active_targets = raw_targets
 
     try:
-        ir = parse_spec(spec, tech, reg_layout, csr_tech)
+        ir = parse_spec(spec, tech, reg_layout, csr_tech, pkg_variant=pkg)
     except _CLI_INPUT_ERRORS as exc:
         click.echo(f"ERROR: {exc}", err=True)
         sys.exit(1)
@@ -242,14 +247,15 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
 @click.option("--spec", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pinmux_spec.xlsx")
 @click.option("--returned", type=click.Path(exists=True, path_type=Path), required=True, help="Returned ballmap CSV")
 @click.option("--tech", type=click.Path(exists=True, path_type=Path), default=None, help="Path to pad_tech_*.yaml")
-def cmd_diff_pkg(spec: Path, returned: Path, tech: Path | None) -> None:
+@click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
+def cmd_diff_pkg(spec: Path, returned: Path, tech: Path | None, pkg: str | None) -> None:
     """Compare pinmux_spec.xlsx against a package house returned ballmap CSV."""
     tech_path = tech or _find_default_asic_tech()
     if tech_path is None:
         click.echo("ERROR: Default pad_tech_asic.yaml not found; please pass --tech <path>", err=True)
         sys.exit(2)
     try:
-        res = diff_package(spec, returned, tech_path)
+        res = diff_package(spec, returned, tech_path, pkg_variant=pkg)
     except _CLI_INPUT_ERRORS as exc:
         click.echo(f"ERROR: {exc}", err=True)
         sys.exit(1)

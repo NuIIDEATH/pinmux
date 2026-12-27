@@ -47,14 +47,6 @@ def emit_pnr(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> list[P
     return written
 
 
-def _cell_module(ir: PinmuxIR, cell_type: str) -> str | None:
-    if cell_type in ir.tech.io_cells:
-        return ir.tech.io_cells[cell_type].module
-    if cell_type in ir.tech.phys_cells:
-        return ir.tech.phys_cells[cell_type].module
-    return None
-
-
 def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
     ir = ir if ir is not None else design.ir
     hdr = make_header(
@@ -72,7 +64,7 @@ def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
             for bnet in ir.bank_poc_nets_all[bank]
             if bnet.sink_count > 0
             and ir.get_pad(bnet.driver_cell) is not None
-            and _cell_module(ir, ir.get_pad(bnet.driver_cell).cell_type)
+            and design.pad_by_name[bnet.driver_cell].effective_module
             and bnet.driver_pin
         ]
         if poc_notes:
@@ -82,36 +74,47 @@ def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
     pr_prefix = f"{ir.global_cfg.padring_inst}/" if ir.global_cfg.padring_inst else ""
 
     for corner in ("NW", "NE", "SE", "SW"):
-        c_pads = [p for p in ir.pads if p.side == corner and p.pad_kind == "CORNER" and _cell_module(ir, p.cell_type)]
+        c_pads = [
+            p
+            for p in ir.pads
+            if p.side == corner and p.pad_kind == "CORNER" and design.pad_by_name[p.pad_name].effective_module
+        ]
         if c_pads:
             lines.append(f"  ({_CORNER_INNOVUS[corner]}")
             for p in c_pads:
-                mod = _cell_module(ir, p.cell_type)
+                rp = design.pad_by_name[p.pad_name]
+                mod = rp.effective_module
                 if not mod:
                     continue
                 cell_attr = f' cell="{mod}"' if not ir.global_cfg.pg_in_rtl else ""
-                rp = design.pad_by_name[p.pad_name]
                 inst_nm = f"{pr_prefix}{rp.padring_inst_rel}" if ir.global_cfg.pg_in_rtl else f"u_{p.reg_lower}"
                 orient = ir.tech.side_orient.get(corner, ir.tech.side_orient.get(corner[0], "R0"))
                 lines.append(f'    (inst name="{inst_nm}"{cell_attr} orientation={orient})')
             lines.append("  )")
 
     for side in ("N", "S", "E", "W"):
-        s_pads = [p for p in ir.pads if p.side == side and p.pad_kind != "ANA_DIRECT" and _cell_module(ir, p.cell_type)]
+        s_pads = [
+            p
+            for p in ir.pads
+            if p.side == side
+            and p.pad_kind != "ANA_DIRECT"
+            and not design.pad_by_name[p.pad_name].is_dual_pad_secondary
+            and design.pad_by_name[p.pad_name].effective_module
+        ]
         if not s_pads:
             continue
         orient = ir.tech.side_orient.get(side, "R0")
         lines.append(f"  ({_SIDE_INNOVUS[side]}")
         if stagger:
             for row in ("OUTER", "INNER"):
-                row_pads = [p for p in s_pads if p.ring_row == row and _cell_module(ir, p.cell_type)]
+                row_pads = [p for p in s_pads if p.ring_row == row]
                 if not row_pads:
                     continue
                 lines.append(f"    # row={row} (configure offset per package staggered pitch)")
                 for p in row_pads:
-                    mod = _cell_module(ir, p.cell_type)
-                    cell_attr = f' cell="{mod}"' if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl and mod) else ""
                     rp = design.pad_by_name[p.pad_name]
+                    mod = rp.effective_module
+                    cell_attr = f' cell="{mod}"' if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl and mod) else ""
                     inst_nm = (
                         f"u_{p.reg_lower}"
                         if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl)
@@ -120,11 +123,11 @@ def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
                     lines.append(f'    (inst name="{inst_nm}"{cell_attr} orientation={orient})')
         else:
             for p in s_pads:
-                mod = _cell_module(ir, p.cell_type)
+                rp = design.pad_by_name[p.pad_name]
+                mod = rp.effective_module
                 if not mod:
                     continue
                 cell_attr = f' cell="{mod}"' if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl) else ""
-                rp = design.pad_by_name[p.pad_name]
                 inst_nm = (
                     f"u_{p.reg_lower}"
                     if (p.is_phys_pad and not ir.global_cfg.pg_in_rtl)
@@ -192,13 +195,18 @@ def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
         for p in ir.pads:
             if not p.is_phys_pad:
                 continue
-            mod = _cell_module(ir, p.cell_type)
+            mod = design.pad_by_name[p.pad_name].effective_module
             if mod:
                 lines.append(f'create_cell -lib_cells {mod} "${{PINMUX_HIER_PREFIX}}u_{p.reg_lower}"')
         for bank in sorted(ir.bank_poc_nets_all.keys()):
             for bnet in ir.bank_poc_nets_all[bank]:
                 drv_pad = ir.get_pad(bnet.driver_cell)
-                if bnet.sink_count > 0 and drv_pad and _cell_module(ir, drv_pad.cell_type) and bnet.driver_pin:
+                if (
+                    bnet.sink_count > 0
+                    and drv_pad
+                    and design.pad_by_name[drv_pad.pad_name].effective_module
+                    and bnet.driver_pin
+                ):
                     lines.append(f'create_net "${{PINMUX_HIER_PREFIX}}{bnet.net_name}"')
                     lines.append(
                         f'connect_net [get_nets "${{PINMUX_HIER_PREFIX}}{bnet.net_name}"] [list '
@@ -231,12 +239,13 @@ def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
                     if p.side == side
                     and p.ring_row == row
                     and p.pad_kind != "ANA_DIRECT"
-                    and _cell_module(ir, p.cell_type)
+                    and not design.pad_by_name[p.pad_name].is_dual_pad_secondary
+                    and design.pad_by_name[p.pad_name].effective_module
                 ]
                 if cells:
                     cell_list = " ".join(f'"{c}"' for c in cells)
                     lines.append(f"add_to_io_guide {ring_name}.{_SIDE_ICC2[side]} [get_cells [list {cell_list}]]")
-        _append_icc2_corners(ir, lines, _icc2_cell_path, ring_name="chip_io_ring_outer")
+        _append_icc2_corners(design, ir, lines, _icc2_cell_path, ring_name="chip_io_ring_outer")
         lines.append("place_io")
         _append_icc2_fillers(ir, lines)
     else:
@@ -246,21 +255,24 @@ def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
             cells = [
                 _icc2_cell_path(p)
                 for p in ir.pads
-                if p.side == side and p.pad_kind != "ANA_DIRECT" and _cell_module(ir, p.cell_type)
+                if p.side == side
+                and p.pad_kind != "ANA_DIRECT"
+                and not design.pad_by_name[p.pad_name].is_dual_pad_secondary
+                and design.pad_by_name[p.pad_name].effective_module
             ]
             if cells:
                 cell_list = " ".join(f'"{c}"' for c in cells)
                 lines.append(f"add_to_io_guide chip_io_ring.{_SIDE_ICC2[side]} [get_cells [list {cell_list}]]")
-        _append_icc2_corners(ir, lines, _icc2_cell_path, ring_name="chip_io_ring")
+        _append_icc2_corners(design, ir, lines, _icc2_cell_path, ring_name="chip_io_ring")
         lines.append("place_io")
         _append_icc2_fillers(ir, lines)
     return "\n".join(lines) + "\n"
 
 
 def _append_icc2_corners(
-    ir: PinmuxIR, lines: list[str], cell_path_fn: object, *, ring_name: str = "chip_io_ring"
+    design: ElaboratedDesign, ir: PinmuxIR, lines: list[str], cell_path_fn: object, *, ring_name: str = "chip_io_ring"
 ) -> None:
-    corners = [p for p in ir.pads if p.pad_kind == "CORNER" and _cell_module(ir, p.cell_type)]
+    corners = [p for p in ir.pads if p.pad_kind == "CORNER" and design.pad_by_name[p.pad_name].effective_module]
     if corners:
         lines.append("# Corner placement onto IO ring corner guides")
         for c in corners:
@@ -308,8 +320,11 @@ def _emit_preserve(design: ElaboratedDesign, tool: str, ir: PinmuxIR | None = No
             continue
         if p.is_phys_pad and not ir.global_cfg.pg_in_rtl:
             continue
-        if _cell_module(ir, p.cell_type):
-            inst_rel = design.pad_by_name[p.pad_name].padring_inst_rel
+        rp = design.pad_by_name[p.pad_name]
+        if rp.is_dual_pad_secondary:
+            continue
+        if rp.effective_module:
+            inst_rel = rp.padring_inst_rel
             full_path = f"${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{inst_rel}"
             if tool == "snps":
                 lines.append(f"set_dont_touch [get_cells -quiet {full_path}]")
@@ -436,10 +451,11 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
         lines.append(f"_pinmux_require {kind} " + " ".join(_quote(arg) for arg in args))
 
     for p in ir.pads:
-        mod = _cell_module(ir, p.cell_type)
-        if not mod or p.pad_kind == "ANA_DIRECT":
+        rp = design.pad_by_name[p.pad_name]
+        mod = rp.effective_module
+        if not mod or p.pad_kind == "ANA_DIRECT" or rp.is_dual_pad_secondary:
             continue
-        rel_inst = design.pad_by_name[p.pad_name].padring_inst_rel
+        rel_inst = rp.padring_inst_rel
         if p.is_phys_pad and not ir.global_cfg.pg_in_rtl:
             inst = f"${{PINMUX_HIER_PREFIX}}u_{p.reg_lower}"
         elif ir.global_cfg.padring_inst:

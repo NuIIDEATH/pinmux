@@ -1152,11 +1152,33 @@ def _emit_padring_body(
                     if bnet.sink_count == 0:
                         unused_inputs.append(bnet.net_name)
 
+    # Emit unique dynamic dual-voltage VSEL / MS input ports for this padring scope
+    seen_vsel: set[str] = set()
+    for p in pads:
+        rp_v = design.pad_by_name[p.pad_name]
+        if (
+            rp_v.vsel_signal
+            and not rp_v.is_dual_pad_secondary
+            and rp_v.effective_module
+            and not (p.pad_kind == "ANA_CELL" and is_fpga and ir.tech.fpga_analog_mode == "omit")
+            and rp_v.vsel_signal not in seen_vsel
+        ):
+            seen_vsel.add(rp_v.vsel_signal)
+            ports.append(f"  input  logic       {rp_v.vsel_signal},")
+
     for p in pads:
         pl = p.reg_lower
+        rp = design.pad_by_name[p.pad_name]
+        eff_mod = rp.effective_module
         if p.pad_kind == "ANA_DIRECT":
             # ANA_DIRECT is wired directly at chip_top (no isolated ports in padring)
             body.append(f"  // ANA_DIRECT {p.pad_name} <-> {p.analog_sig} (direct wire at chip_top; no padring port)")
+            continue
+
+        if rp.is_dual_pad_secondary:
+            if not (p.pad_kind == "ANA_CELL" and is_fpga and ir.tech.fpga_analog_mode == "omit"):
+                ports.append(f"  inout  wire        {p.pad_name},")
+                body.append(f"  // Dual-pad secondary {p.pad_name} (instantiated via primary {rp.dual_pad_partner})")
             continue
 
         if p.pad_kind == "ANA_CELL":
@@ -1165,17 +1187,29 @@ def _emit_padring_body(
             cell_def = ir.tech.io_cells.get(p.cell_type)
             ports.append(f"  inout  wire        {p.pad_name},")
             ports.append(f"  inout  wire        {p.analog_sig},")
-            if cell_def and cell_def.module:
-                pad_p = cell_def.port_name("pad") or "PAD"
+            if cell_def and eff_mod:
                 aio_p = cell_def.analog.get("aio_port") or "AIO"
-                conns_a = [f".{pad_p}({p.pad_name})", f".{aio_p}({p.analog_sig})"]
+                if cell_def.dual_pad:
+                    pp = cell_def.port_name("pad_p") or "PADP"
+                    pn = cell_def.port_name("pad_n") or "PADN"
+                    conns_a = [
+                        f".{pp}({p.pad_name})",
+                        f".{pn}({rp.dual_pad_partner})",
+                        f".{aio_p}({p.analog_sig})",
+                    ]
+                else:
+                    pad_p = cell_def.port_name("pad") or "PAD"
+                    conns_a = [f".{pad_p}({p.pad_name})", f".{aio_p}({p.analog_sig})"]
+                if rp.vsel_signal and cell_def.port_name("vsel"):
+                    v_expr = f"~{rp.vsel_signal}" if cell_def.port_active("vsel") == "low" else rp.vsel_signal
+                    conns_a.append(f".{cell_def.port_name('vsel')}({v_expr})")
                 for sink, suffix in sorted(cell_def.bank_net_sinks.items()):
                     bnet = poc_lookup.get((p.io_bank, suffix))
                     if bnet is not None:
                         conns_a.append(f".{sink}({bnet.net_name})")
                 for tpin, tval in sorted(cell_def.tie_offs.items()):
                     conns_a.append(f".{tpin}({tval})")
-                body.append(f"  {cell_def.module} u_{pl} ({', '.join(conns_a)});")
+                body.append(f"  {eff_mod} u_{pl} ({', '.join(conns_a)});")
             else:
                 body.append(f"  // ANA_CELL stub for {p.pad_name} ({p.analog_sig})")
                 unused_inputs.extend([p.pad_name, p.analog_sig])
@@ -1185,7 +1219,7 @@ def _emit_padring_body(
             if not ir.global_cfg.pg_in_rtl:
                 continue
             pc = ir.tech.phys_cells.get(p.cell_type)
-            if not pc or not pc.module:
+            if not pc or not eff_mod:
                 continue
             conns: list[str] = []
             if p.pad_kind == "POC":
@@ -1193,12 +1227,11 @@ def _emit_padring_body(
                     bnet_opt = poc_lookup.get((p.io_bank, net_suffix))
                     if bnet_opt:
                         conns.append(f".{drv_pin}({bnet_opt.net_name})")
-            body.append(f"  {pc.module} u_{pl} ({', '.join(conns)});")
+            body.append(f"  {eff_mod} u_{pl} ({', '.join(conns)});")
             continue
 
         # DIGITAL or ANA_MIXED
         cell_def = ir.tech.io_cells.get(p.cell_type)
-        rp = design.pad_by_name[p.pad_name]
         has_hw_hold = rp.has_hw_hold
         ports.append(f"  inout  wire        {p.pad_name},")
         if p.pad_kind == "ANA_MIXED" and p.analog_sig and not (is_fpga and ir.tech.fpga_analog_mode == "omit"):
@@ -1217,7 +1250,7 @@ def _emit_padring_body(
         if has_hw_hold:
             ports.append(f"  input  logic       {pl}_pad_hold_en,")
 
-        if not cell_def or not cell_def.module:
+        if not cell_def or not eff_mod:
             body.append(f"  // Unmapped cell {p.cell_type} for {p.pad_name}")
             body.append(f"  assign {pl}_pad_c = 1'b0;")
             unused_inputs.extend(
@@ -1237,11 +1270,13 @@ def _emit_padring_body(
             )
             if p.pad_kind == "ANA_MIXED" and p.analog_sig and not (is_fpga and ir.tech.fpga_analog_mode == "omit"):
                 unused_inputs.append(p.analog_sig)
+            if cell_def and cell_def.dual_pad and rp.dual_pad_partner:
+                unused_inputs.append(rp.dual_pad_partner)
             if has_hw_hold:
                 unused_inputs.append(f"{pl}_pad_hold_en")
             continue
 
-        body.append(f"  // ---- {p.pad_name} ({cell_def.module}) ----")
+        body.append(f"  // ---- {p.pad_name} ({eff_mod}) ----")
         has_i_or_oe = bool(cell_def.port_name("i") or cell_def.port_name("oe"))
         if has_i_or_oe:
             body.append(f"  logic {pl}_cell_i, {pl}_cell_oe;")
@@ -1251,8 +1286,14 @@ def _emit_padring_body(
             unused_inputs.extend([f"{pl}_pad_o", f"{pl}_pad_oe", f"{pl}_pad_virt_od_en"])
 
         conns = []
-        pad_port = cell_def.port_name("pad") or "PAD"
-        conns.append(f".{pad_port}({p.pad_name})")
+        if cell_def.dual_pad:
+            pp = cell_def.port_name("pad_p") or "PADP"
+            pn = cell_def.port_name("pad_n") or "PADN"
+            conns.append(f".{pp}({p.pad_name})")
+            conns.append(f".{pn}({rp.dual_pad_partner})")
+        else:
+            pad_port = cell_def.port_name("pad") or "PAD"
+            conns.append(f".{pad_port}({p.pad_name})")
 
         if cell_def.port_name("i"):
             i_expr = f"~{pl}_cell_i" if cell_def.port_active("i") == "low" else f"{pl}_cell_i"
@@ -1308,7 +1349,15 @@ def _emit_padring_body(
         else:
             unused_inputs.append(f"{pl}_pad_sr")
 
-        if cell_def.port_name("ds"):
+        ds_ports = cell_def.ports.get("ds_ports") or []
+        if ds_ports:
+            dw = len(ds_ports)
+            for idx, dp_name in enumerate(ds_ports):
+                bit_idx = dw - 1 - idx
+                conns.append(f".{dp_name}({pl}_pad_ds[{bit_idx}])")
+            if dw < 3:
+                unused_inputs.append(f"{pl}_pad_ds[2:{dw}]")
+        elif cell_def.port_name("ds"):
             dw = cell_def.port_width("ds")
             ds_slice = f"{pl}_pad_ds[{dw - 1}:0]" if dw > 1 else f"{pl}_pad_ds[0]"
             conns.append(f".{cell_def.port_name('ds')}({ds_slice})")
@@ -1316,6 +1365,10 @@ def _emit_padring_body(
                 unused_inputs.append(f"{pl}_pad_ds[2:{dw}]")
         else:
             unused_inputs.append(f"{pl}_pad_ds")
+
+        if rp.vsel_signal and cell_def.port_name("vsel"):
+            v_expr = f"~{rp.vsel_signal}" if cell_def.port_active("vsel") == "low" else rp.vsel_signal
+            conns.append(f".{cell_def.port_name('vsel')}({v_expr})")
 
         pull_ports = cell_def.ports.get("pull_ports") or []
         if pull_ports:
@@ -1374,7 +1427,7 @@ def _emit_padring_body(
         for tpin, tval in sorted(cell_def.tie_offs.items()):
             conns.append(f".{tpin}({tval})")
 
-        body.append(f"  {cell_def.module} u_{pl} (")
+        body.append(f"  {eff_mod} u_{pl} (")
         for ci, c in enumerate(conns):
             comma = "," if ci < len(conns) - 1 else ""
             body.append(f"    {c}{comma}")

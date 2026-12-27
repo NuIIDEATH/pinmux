@@ -62,6 +62,10 @@ class ResolvedPadControl(BaseModel):
     core_module: str
     dft_bypass_module: str
     padring_inst_rel: str
+    effective_module: str | None = None
+    vsel_signal: str | None = None
+    is_dual_pad_secondary: bool = False
+    dual_pad_partner: str | None = None
     # Hold / retention / isolation single truth
     has_hw_hold: bool
     phys_hold_port: str | None = None
@@ -162,7 +166,7 @@ def _collect_all_poc_nets(ir: PinmuxIR) -> list[BankPocNet]:
 def _poc_has_rtl_driver(ir: PinmuxIR, bnet: BankPocNet) -> bool:
     drv_pad = ir.get_pad(bnet.driver_cell)
     pc = ir.tech.phys_cells.get(drv_pad.cell_type) if drv_pad else None
-    return bool(pc and pc.module)
+    return bool(pc and drv_pad and pc.resolve_module(drv_pad.side))
 
 
 def _poc_net_sides(ir: PinmuxIR, bnet: BankPocNet) -> tuple[str, set[str]]:
@@ -208,7 +212,7 @@ def _compute_active_padring_sides(ir: PinmuxIR) -> tuple[str, ...]:
                 elif p.is_phys_pad:
                     if ir.global_cfg.pg_in_rtl:
                         pc = ir.tech.phys_cells.get(p.cell_type)
-                        if pc and pc.module:
+                        if pc and pc.resolve_module(p.side):
                             has_content = True
                             break
                 else:
@@ -466,6 +470,17 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
     resolved_pads: list[ResolvedPadControl] = []
     pad_by_name: dict[str, ResolvedPadControl] = {}
 
+    dual_pad_partners: dict[str, str] = {}
+    dp_groups: dict[str, list[Pad]] = {}
+    for p in ir.pads:
+        cd_p = ir.tech.io_cells.get(p.cell_type)
+        if cd_p and cd_p.dual_pad and p.diff_pair:
+            dp_groups.setdefault(p.diff_pair, []).append(p)
+    for members in dp_groups.values():
+        if len(members) == 2:
+            dual_pad_partners[members[0].pad_name] = members[1].pad_name
+            dual_pad_partners[members[1].pad_name] = members[0].pad_name
+
     for p in ir.pads:
         pl = p.reg_lower
         dom_key = (p.power_domain if ir.global_cfg.split_by_domain else "ALL") if p.is_signal_pad else ""
@@ -480,15 +495,30 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
 
         csr_cd = csr_tech.io_cells.get(p.cell_type)
         phys_cd = ir.tech.io_cells.get(p.cell_type)
-        has_hw_hold = bool(p.is_signal_pad and csr_cd and csr_cd.port_name("hold"))
+        phys_pc = ir.tech.phys_cells.get(p.cell_type)
+        eff_mod = (
+            phys_cd.resolve_module(p.side)
+            if phys_cd is not None
+            else (phys_pc.resolve_module(p.side) if phys_pc is not None else None)
+        )
+        bank_obj = ir.io_banks.get(p.io_bank)
+        vsel_sig = (
+            to_sv_ident(bank_obj.vsel_ctrl)
+            if (phys_cd and phys_cd.port_name("vsel") and bank_obj and bank_obj.vsel_ctrl)
+            else None
+        )
+        is_sec = p.is_dual_pad_secondary
+        partner = dual_pad_partners.get(p.pad_name)
+
+        has_hw_hold = bool(p.is_signal_pad and not is_sec and csr_cd and csr_cd.port_name("hold"))
         phys_hold_port = phys_cd.port_name("hold") if phys_cd else None
         phys_hold_active = phys_cd.port_active("hold") if phys_cd else "high"
-        needs_soft_ret = p.needs_soft_ret
+        needs_soft_ret = False if is_sec else p.needs_soft_ret
         hold_port_name = f"{pl}_pad_hold_en" if has_hw_hold else (f"{pl}_soft_hold_en" if needs_soft_ret else None)
         is_ana_active = p.pad_kind == "ANA_MIXED" and p.rst_ana_en == 1
 
         warl_list: list[tuple[str, int]] = []
-        if p.is_signal_pad:
+        if p.is_signal_pad and not is_sec:
             for rf in ir.reg_layout.pad_reg_fields:
                 if check_field_warl(rf, p, csr_tech):
                     warl_list.append((rf.name.lower(), get_effective_field_width(rf, p, csr_tech)))
@@ -515,7 +545,7 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
         clamp1: tuple[str, ...] = ()
         phys_clamp_oe: int | None = None
 
-        if p.is_signal_pad and p.power_domain and p.power_domain.upper() not in aon_set and p.hold_ctrl:
+        if p.is_signal_pad and not is_sec and p.power_domain and p.power_domain.upper() not in aon_set and p.hold_ctrl:
             iso_sig = _resolve_iso_signal(ir, p)
             oe_active = phys_cd.port_active("oe") if phys_cd else "high"
             # These clamps terminate at the CLOSED AON latch, never at the pad.
@@ -555,6 +585,10 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
             core_module=core_mod,
             dft_bypass_module=dft_mod,
             padring_inst_rel=padring_rel,
+            effective_module=eff_mod,
+            vsel_signal=vsel_sig,
+            is_dual_pad_secondary=is_sec,
+            dual_pad_partner=partner,
             has_hw_hold=has_hw_hold,
             phys_hold_port=phys_hold_port,
             phys_hold_active=phys_hold_active,
@@ -611,6 +645,9 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
         registry.register(f"verify:formal_dft:{m.mode_name}", f"verify/formal_conn_{m.mode_name.lower()}.csv")
     registry.register("verify:safety_assertions", "verify/pinmux_safety_assertions.sv")
     registry.register("verify:smoke_tb", "verify/tb_pinmux_smoke.sv")
+    registry.register("verify:jg_conn", "verify/jg_conn.tcl")
+    registry.register("verify:jg_fpv", "verify/jg_fpv.tcl")
+    registry.register("verify:jg_superlint", "verify/jg_superlint.tcl")
 
     registry.register("pkg_pcb:pinmap", "pkg_pcb/pkg_pinmap.csv")
     registry.register("pkg_pcb:pcb_symbol", "pkg_pcb/pcb_symbol_pins.csv")

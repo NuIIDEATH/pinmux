@@ -242,6 +242,7 @@
     chipName: document.getElementById("chip-name"),
     badgeTarget: document.getElementById("badge-target"),
     badgePkg: document.getElementById("badge-pkg"),
+    badgePkgVar: document.getElementById("badge-pkg-var"),
     badgeCounts: document.getElementById("badge-counts"),
     selColor: document.getElementById("sel-color"),
     selMode: document.getElementById("sel-mode"),
@@ -291,6 +292,14 @@
     dom.chipName.textContent = meta.chip_name || "soc_top";
     dom.badgeTarget.textContent = (meta.target || "asic").toUpperCase();
     dom.badgePkg.textContent = (meta.pkg_style || "wire_bond_single").toUpperCase();
+    if (dom.badgePkgVar) {
+      if (meta.pkg_variant) {
+        dom.badgePkgVar.textContent = String(meta.pkg_variant).toUpperCase();
+        dom.badgePkgVar.classList.remove("hidden");
+      } else {
+        dom.badgePkgVar.classList.add("hidden");
+      }
+    }
     dom.badgeCounts.textContent = (c.total || PADS.length) + " PADS";
     if (meta.pkg_style === "flip_chip") {
       dom.btnCw.classList.add("hidden");
