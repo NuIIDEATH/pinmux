@@ -15,7 +15,7 @@ The generator records input, source, and artifact digests, and refuses to overwr
 
 ## Key Features
 
-- **Single Source of Truth (SSOT)**: One `pinmux_spec.xlsx` + `pad_tech_*.yaml` drives all downstream artifacts; `init-excel` generates a standard template with hidden `_Enums` data validation dropdowns.
+- **Single Source of Truth (SSOT)**: One `pinmux_spec.xlsx` (or LLM-friendly `pinmux_spec.yaml`) + `pad_tech_*.yaml` drives all downstream artifacts; `init-excel` generates a standard template with hidden `_Enums` data validation dropdowns, and `yaml2excel` / `excel2yaml` provide lossless bidirectional conversion.
 - **Static Spec Linter**: Enforces structural, electrical, DFT, clock, and low-power rules (including `MODE_ENTRY` anti-lockout, bank POC driver completeness, strap reset safety, unbonded `NC` anti-floating, SSO power/ground ratios, cross-bank `BREAKER` checks, and identifier collision checks) with `--strict` zero-warning gating.
 - **Four-Layer Decoupled SystemVerilog RTL**:
   - `pinmux_pkg.sv`: Global enums and technology-independent attribute types.
@@ -131,6 +131,31 @@ pinmux_gen diff-pkg \
   --spec input/pinmux_spec.xlsx \
   --returned pkg_returned_ballmap.csv \
   --tech config/pad_tech_asic.yaml
+```
+
+### 7. LLM-Friendly YAML Workflow (`yaml2excel` / `excel2yaml`)
+
+LLMs and git-reviewable flows can author a compact `pinmux_spec.yaml` (omitting boilerplate columns via defaults, using `funcs: [SIG0, SIG1]` or `funcs: {0: SIG0}`, and `pkg_balls: {QFN64: Q10}`), then either compile directly with `--spec pinmux_spec.yaml` or render a formatted, human-readable 7-sheet Excel workbook:
+
+```bash
+# Export an existing Excel spec to LLM-friendly YAML
+pinmux_gen excel2yaml \
+  --spec input/pinmux_spec.xlsx \
+  --out input/pinmux_spec.yaml
+
+# Convert LLM-authored YAML into a styled 7-sheet Excel workbook with dropdowns
+pinmux_gen yaml2excel \
+  --yaml input/pinmux_spec.yaml \
+  --tech config/pad_tech_asic.yaml \
+  --out input/pinmux_spec_readable.xlsx
+
+# Or run lint / gen directly on the YAML spec
+pinmux_gen gen \
+  --spec input/pinmux_spec.yaml \
+  --tech config/pad_tech_asic.yaml \
+  --out out/asic \
+  --targets all \
+  --strict
 ```
 
 ---

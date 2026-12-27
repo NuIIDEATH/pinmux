@@ -30,6 +30,7 @@ from .pkg_diff import diff_package
 from .publication import TARGETS as ALL_TARGETS
 from .publication import publish
 from .template_gen import generate_excel_template
+from .yaml_spec import excel_to_yaml, yaml_to_excel
 
 
 def _find_default_asic_tech() -> Path | None:
@@ -78,7 +79,12 @@ def cmd_init_excel(tech: Path, out_path: Path, with_examples: bool, force: bool)
 
 
 @main.command("lint")
-@click.option("--spec", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pinmux_spec.xlsx")
+@click.option(
+    "--spec",
+    type=click.Path(exists=True, path_type=Path),
+    required=True,
+    help="Path to pinmux_spec.xlsx or pinmux_spec.yaml",
+)
 @click.option("--tech", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pad_tech_*.yaml")
 @click.option(
     "--csr-tech",
@@ -110,7 +116,12 @@ def cmd_lint(
 
 
 @main.command("gen")
-@click.option("--spec", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pinmux_spec.xlsx")
+@click.option(
+    "--spec",
+    type=click.Path(exists=True, path_type=Path),
+    required=True,
+    help="Path to pinmux_spec.xlsx or pinmux_spec.yaml",
+)
 @click.option("--tech", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pad_tech_*.yaml")
 @click.option(
     "--csr-tech",
@@ -244,7 +255,12 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
 
 
 @main.command("diff-pkg")
-@click.option("--spec", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pinmux_spec.xlsx")
+@click.option(
+    "--spec",
+    type=click.Path(exists=True, path_type=Path),
+    required=True,
+    help="Path to pinmux_spec.xlsx or pinmux_spec.yaml",
+)
 @click.option("--returned", type=click.Path(exists=True, path_type=Path), required=True, help="Returned ballmap CSV")
 @click.option("--tech", type=click.Path(exists=True, path_type=Path), default=None, help="Path to pad_tech_*.yaml")
 @click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
@@ -265,6 +281,42 @@ def cmd_diff_pkg(spec: Path, returned: Path, tech: Path | None, pkg: str | None)
         click.echo(f"FAIL: {len(res.errors)} error(s)", err=True)
         sys.exit(1)
     click.echo(f"PASS: 0 errors, {len(res.infos)} update(s)")
+
+
+@main.command("yaml2excel")
+@click.option(
+    "--yaml", "yaml_path", type=click.Path(exists=True, path_type=Path), required=True, help="Input YAML spec"
+)
+@click.option("--out", "out_path", type=click.Path(path_type=Path), required=True, help="Output formatted Excel path")
+@click.option(
+    "--tech",
+    type=click.Path(exists=True, path_type=Path),
+    default=None,
+    help="Optional pad_tech_*.yaml to populate Cell_Type and electrical enum dropdowns",
+)
+@click.option("--force", is_flag=True, help="Overwrite existing output file")
+def cmd_yaml2excel(yaml_path: Path, out_path: Path, tech: Path | None, force: bool) -> None:
+    """Convert an LLM-friendly YAML spec into a styled 7-sheet pinmux_spec.xlsx."""
+    try:
+        created = yaml_to_excel(yaml_path, out_path, tech_path=tech, overwrite=force)
+    except _CLI_INPUT_ERRORS as exc:
+        click.echo(f"ERROR: {exc}", err=True)
+        sys.exit(1)
+    click.echo(f"Generated Excel spec: {created}")
+
+
+@main.command("excel2yaml")
+@click.option("--spec", type=click.Path(exists=True, path_type=Path), required=True, help="Input pinmux_spec.xlsx")
+@click.option("--out", "out_path", type=click.Path(path_type=Path), required=True, help="Output YAML spec path")
+@click.option("--force", is_flag=True, help="Overwrite existing output file")
+def cmd_excel2yaml(spec: Path, out_path: Path, force: bool) -> None:
+    """Export a 7-sheet pinmux_spec.xlsx into an LLM-friendly pinmux_spec.yaml."""
+    try:
+        created = excel_to_yaml(spec, out_path, overwrite=force)
+    except _CLI_INPUT_ERRORS as exc:
+        click.echo(f"ERROR: {exc}", err=True)
+        sys.exit(1)
+    click.echo(f"Generated YAML spec: {created}")
 
 
 if __name__ == "__main__":

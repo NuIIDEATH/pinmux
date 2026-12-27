@@ -37,6 +37,7 @@ from .ir import (
     get_reg_field_width,
 )
 from .utils import align_up, parse_int_auto, sha256_file, to_sv_ident, to_upper_ident, write_text_file
+from .yaml_spec import load_yaml_sheet_tables
 
 _BUS_RANGE_RE = re.compile(r"^([A-Za-z0-9_]+)\[(\d+):(\d+)\]$")
 _BUS_WILDCARD_RE = re.compile(r"^([A-Za-z0-9_]+)\[\*\]$")
@@ -192,6 +193,49 @@ def compute_ckmux_tree_insts(inst_base: str, item_count: int) -> list[str]:
     return insts
 
 
+_REQUIRED_SHEET_FIELDS: dict[str, tuple[str, ...]] = {
+    "00_Global": ("Key",),
+    "01_PinList": ("Pad_Name", "Side", "IO_Bank", "IO_Voltage", "Cell_Type"),
+    "02_SignalAttr": ("Signal_Name", "Dir"),
+    "03_DftModes": ("Mode_Name", "Enable_Expr", "Priority", "Unused_Pad_Policy"),
+    "04_DftPinMap": ("Mode_Name", "Pad_Name", "Dft_Role"),
+    "05_IoBanks": ("IO_Bank",),
+    "06_TimingModes": ("Scenario_Name", "Pad_Name", "Lock_Func"),
+}
+
+
+def _validate_sheet_records(
+    sheet_name: str,
+    headers: list[str],
+    raw_records: list[tuple[int, dict[str, Any]]],
+    errors: list[tuple[str, str, str]],
+    ws: Any = None,
+) -> list[tuple[int, dict[str, Any]]]:
+    """Validate required fields and duplicate keys consistently for Excel and YAML specs."""
+    required = _REQUIRED_SHEET_FIELDS[sheet_name]
+    seen: dict[str, int] = {}
+    records: list[tuple[int, dict[str, Any]]] = []
+    for row_idx, rec in raw_records:
+        for field in required:
+            if not _cell_str(rec.get(field)):
+                if ws is not None and field in headers:
+                    loc = f"{sheet_name}!{ws.cell(row_idx, headers.index(field) + 1).coordinate}"
+                else:
+                    loc = f"{sheet_name}!row{row_idx}"
+                errors.append(("E_SHEET_INVALID", loc, f"missing {field}"))
+        if sheet_name in ("00_Global", "05_IoBanks") and required[0] in rec:
+            name = _cell_str(rec[required[0]])
+            if name:
+                if name in seen:
+                    errors.append(
+                        ("E_SHEET_INVALID", f"{sheet_name}!row{row_idx}", f"duplicate {name} from row {seen[name]}")
+                    )
+                    continue
+                seen[name] = row_idx
+        records.append((row_idx, rec))
+    return records
+
+
 def _read_sheet_dicts(
     wb: openpyxl.Workbook, sheet_name: str, errors: list[tuple[str, str, str]]
 ) -> tuple[list[str], list[tuple[int, dict[str, Any]]]]:
@@ -212,22 +256,12 @@ def _read_sheet_dicts(
     if not rows:
         return [], []
     headers = [_cell_str(h) for h in rows[0]]
-    required = {
-        "00_Global": ("Key",),
-        "01_PinList": ("Pad_Name", "Side", "IO_Bank", "IO_Voltage", "Cell_Type"),
-        "02_SignalAttr": ("Signal_Name", "Dir"),
-        "03_DftModes": ("Mode_Name", "Enable_Expr", "Priority", "Unused_Pad_Policy"),
-        "04_DftPinMap": ("Mode_Name", "Pad_Name", "Dft_Role"),
-        "05_IoBanks": ("IO_Bank",),
-        "06_TimingModes": ("Scenario_Name", "Pad_Name", "Lock_Func"),
-    }[sheet_name]
     for col, header in enumerate(headers, 1):
         if header and header in headers[: col - 1]:
             errors.append(
                 ("E_SHEET_INVALID", f"{sheet_name}!{ws.cell(1, col).coordinate}", f"duplicate header {header}")
             )
-    seen: dict[str, int] = {}
-    records: list[tuple[int, dict[str, Any]]] = []
+    raw_records: list[tuple[int, dict[str, Any]]] = []
     for row_idx, row in enumerate(rows[1:], start=2):
         if all(c is None or _cell_str(c) == "" for c in row):
             continue
@@ -236,26 +270,8 @@ def _read_sheet_dicts(
             if not key:
                 continue
             rec[key] = row[col_idx] if col_idx < len(row) else None
-        for field in required:
-            if not _cell_str(rec.get(field)):
-                errors.append(
-                    (
-                        "E_SHEET_INVALID",
-                        f"{sheet_name}!{ws.cell(row_idx, headers.index(field) + 1).coordinate if field in headers else row_idx}",
-                        f"missing {field}",
-                    )
-                )
-        if sheet_name in ("00_Global", "05_IoBanks") and required[0] in rec:
-            name = _cell_str(rec[required[0]])
-            if name:
-                if name in seen:
-                    errors.append(
-                        ("E_SHEET_INVALID", f"{sheet_name}!row{row_idx}", f"duplicate {name} from row {seen[name]}")
-                    )
-                    continue
-                seen[name] = row_idx
-        records.append((row_idx, rec))
-    return headers, records
+        raw_records.append((row_idx, rec))
+    return headers, _validate_sheet_records(sheet_name, headers, raw_records, errors, ws=ws)
 
 
 def _parse_attr_override(raw: str, loc: str, parse_errors: list[tuple[str, str, str]]) -> dict[str, str]:
@@ -344,22 +360,40 @@ def parse_spec(
     spec_hash = sha256_file(spec_file)
     pkg_var = pkg_variant.strip() if pkg_variant else ""
 
-    wb = openpyxl.load_workbook(spec_file, data_only=False)
     parse_errors: list[tuple[str, str, str]] = []
-    try:
-        sheetnames = set(wb.sheetnames)
-        for req_sheet in ("01_PinList", "05_IoBanks"):
-            if req_sheet not in sheetnames:
-                parse_errors.append(("E_SPEC_EMPTY", "Workbook", f"Missing required sheet '{req_sheet}'"))
-        _, g_rows = _read_sheet_dicts(wb, "00_Global", parse_errors)
-        _, b_rows = _read_sheet_dicts(wb, "05_IoBanks", parse_errors)
-        _, s_rows = _read_sheet_dicts(wb, "02_SignalAttr", parse_errors)
-        _, dm_rows = _read_sheet_dicts(wb, "03_DftModes", parse_errors)
-        _, dp_rows = _read_sheet_dicts(wb, "04_DftPinMap", parse_errors)
-        _, tm_rows = _read_sheet_dicts(wb, "06_TimingModes", parse_errors)
-        p_headers, p_rows = _read_sheet_dicts(wb, "01_PinList", parse_errors)
-    finally:
-        wb.close()
+    if spec_file.suffix.lower() in (".yaml", ".yml"):
+        tables = load_yaml_sheet_tables(spec_file)
+        sheetnames = set(tables.keys())
+        g_hdrs, g_raw_rows = tables["00_Global"]
+        b_hdrs, b_raw_rows = tables["05_IoBanks"]
+        s_hdrs, s_raw_rows = tables["02_SignalAttr"]
+        dm_hdrs, dm_raw_rows = tables["03_DftModes"]
+        dp_hdrs, dp_raw_rows = tables["04_DftPinMap"]
+        tm_hdrs, tm_raw_rows = tables["06_TimingModes"]
+        p_headers, p_raw_rows = tables["01_PinList"]
+        g_rows = _validate_sheet_records("00_Global", g_hdrs, g_raw_rows, parse_errors)
+        b_rows = _validate_sheet_records("05_IoBanks", b_hdrs, b_raw_rows, parse_errors)
+        s_rows = _validate_sheet_records("02_SignalAttr", s_hdrs, s_raw_rows, parse_errors)
+        dm_rows = _validate_sheet_records("03_DftModes", dm_hdrs, dm_raw_rows, parse_errors)
+        dp_rows = _validate_sheet_records("04_DftPinMap", dp_hdrs, dp_raw_rows, parse_errors)
+        tm_rows = _validate_sheet_records("06_TimingModes", tm_hdrs, tm_raw_rows, parse_errors)
+        p_rows = _validate_sheet_records("01_PinList", p_headers, p_raw_rows, parse_errors)
+    else:
+        wb = openpyxl.load_workbook(spec_file, data_only=False)
+        try:
+            sheetnames = set(wb.sheetnames)
+            for req_sheet in ("01_PinList", "05_IoBanks"):
+                if req_sheet not in sheetnames:
+                    parse_errors.append(("E_SPEC_EMPTY", "Workbook", f"Missing required sheet '{req_sheet}'"))
+            _, g_rows = _read_sheet_dicts(wb, "00_Global", parse_errors)
+            _, b_rows = _read_sheet_dicts(wb, "05_IoBanks", parse_errors)
+            _, s_rows = _read_sheet_dicts(wb, "02_SignalAttr", parse_errors)
+            _, dm_rows = _read_sheet_dicts(wb, "03_DftModes", parse_errors)
+            _, dp_rows = _read_sheet_dicts(wb, "04_DftPinMap", parse_errors)
+            _, tm_rows = _read_sheet_dicts(wb, "06_TimingModes", parse_errors)
+            p_headers, p_rows = _read_sheet_dicts(wb, "01_PinList", parse_errors)
+        finally:
+            wb.close()
 
     # 00_Global
     g_map: dict[str, str] = {}
