@@ -565,6 +565,8 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
     registry.register("pkg_pcb:ibis", "pkg_pcb/ibis_map.csv")
     registry.register("pkg_pcb:hw_guide", "pkg_pcb/hw_pinout_guide.xlsx")
 
+    registry.register("html:viewer", "html/pinmux_viewer.html")
+
     registry.register("manifest", "manifest/pinmux_manifest.yaml")
 
     symbols = SymbolTable(

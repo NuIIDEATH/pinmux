@@ -48,6 +48,7 @@ def emit_manifest(
     upf_file: Path | None = None,
     verify_artifacts: dict[str, Any] | None = None,
     pkg_pcb_files: list[Path] | None = None,
+    html_file: Path | None = None,
 ) -> Path:
     """Emit out/manifest/pinmux_manifest.yaml matching spec.md §9 (only real generated artifacts)."""
     design = ensure_elaborated(target)
@@ -116,13 +117,17 @@ def emit_manifest(
                 ac["rst_ana_en"] = p.rst_ana_en
             analog_connections.append(ac)
 
-    targets = active_targets if active_targets is not None else {"rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb"}
+    targets = (
+        active_targets
+        if active_targets is not None
+        else {"rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "html"}
+    )
     artifacts: dict[str, Any] = {}
 
     if "rtl" in targets and rtl_files:
         artifacts["rtl"] = [_rel(f) for f in sorted(rtl_files)]
 
-    if csr_rdl_files:
+    if "csr" in targets and csr_rdl_files:
         artifacts["csr_rdl"] = {grp: f"csr/{rpath.name}" for grp, rpath in sorted(csr_rdl_files.items())}
 
     if "sdc" in targets and sdc_artifacts:
@@ -152,6 +157,9 @@ def emit_manifest(
 
     if "pkg_pcb" in targets and pkg_pcb_files:
         artifacts["pkg_pcb"] = [_rel(f) for f in sorted(pkg_pcb_files)]
+
+    if "html" in targets and html_file is not None:
+        artifacts["html"] = {"viewer": _rel(html_file)}
 
     meta: dict[str, Any] = {
         "chip_name": ir.global_cfg.chip_name,
@@ -252,6 +260,8 @@ def emit_manifest(
     if "pkg_pcb" in targets:
         for f in pkg_pcb_files or []:
             managed_files.append(f)
+    if "html" in targets and html_file is not None:
+        managed_files.append(html_file)
     snap_path = out_root / SNAPSHOT
     if snap_path.is_file() and not snap_path.is_symlink():
         managed_files.append(snap_path)

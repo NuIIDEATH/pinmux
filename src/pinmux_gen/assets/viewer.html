@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<!--__PINMUX_BANNER__-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>pinmux_gen Interactive Viewer</title>
+<style>
+/*__PINMUX_CSS__*/
+</style>
+</head>
+<body>
+<div id="app" class="app-shell">
+  <header class="topbar">
+    <div class="brand">
+      <span id="chip-name" class="chip-title">pinmux_gen</span>
+      <span id="badge-target" class="pill pill-accent"></span>
+      <span id="badge-pkg" class="pill"></span>
+      <span id="badge-counts" class="pill pill-muted"></span>
+    </div>
+    <div class="controls">
+      <label class="ctrl-group">
+        <span>Color</span>
+        <select id="sel-color">
+          <option value="io_bank">IO_Bank</option>
+          <option value="power_domain">Power_Domain</option>
+          <option value="pad_kind">Pad_Kind</option>
+          <option value="io_voltage">IO_Voltage</option>
+          <option value="csr_group">CSR_Group</option>
+          <option value="mode_state">Mode State</option>
+        </select>
+      </label>
+      <label class="ctrl-group">
+        <span>Mode</span>
+        <select id="sel-mode"></select>
+      </label>
+      <span class="ctrl-sep"></span>
+      <div class="search-box">
+        <input id="inp-search" type="text" placeholder="Search pad, ball, signal, IP, cell..." autocomplete="off">
+        <span id="search-count" class="search-count"></span>
+        <button id="btn-clear-search" class="btn-icon" title="Clear search (Esc)" type="button" aria-label="Clear search">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"></line><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"></line></svg>
+        </button>
+      </div>
+      <span class="ctrl-sep"></span>
+      <div class="seg-toggle" role="group" aria-label="View mode">
+        <button id="btn-view-phys" class="seg-btn active" type="button">Physical</button>
+        <button id="btn-view-table" class="seg-btn" type="button">Table</button>
+      </div>
+      <button id="btn-cw" class="btn" type="button" title="Toggle ring winding direction">CW</button>
+      <button id="btn-theme" class="btn" type="button" title="Toggle Dark/Light theme">Light</button>
+      <button id="btn-reset" class="btn" type="button">Reset View</button>
+      <button id="btn-export-svg" class="btn" type="button">Export SVG</button>
+      <button id="btn-export-csv" class="btn" type="button">Export CSV</button>
+    </div>
+  </header>
+
+  <div class="workspace">
+    <aside id="sidebar" class="sidebar">
+      <div class="sidebar-header">
+        <div class="sidebar-tabs" id="sidebar-tabs">
+          <button class="tab-btn active" data-tab="banks" type="button">Banks</button>
+          <button class="tab-btn" data-tab="domains" type="button">Domains</button>
+          <button class="tab-btn" data-tab="ips" type="button">IPs</button>
+          <button class="tab-btn" data-tab="inmux" type="button">IN_MUX</button>
+          <button class="tab-btn" data-tab="special" type="button">Special</button>
+        </div>
+        <button id="btn-collapse-sidebar" class="btn-icon" type="button" title="Toggle sidebar" aria-label="Toggle sidebar">
+          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3.5 5 7 8.5 10.5"></polyline><polyline points="11.5 3.5 8 7 11.5 10.5"></polyline></svg>
+        </button>
+      </div>
+      <div id="filter-banner" class="filter-banner hidden">
+        <span id="filter-label"></span>
+        <button id="btn-clear-filter" class="btn-mini" type="button">Clear</button>
+      </div>
+      <div id="sidebar-body" class="sidebar-body"></div>
+    </aside>
+
+    <main class="stage">
+      <div id="phys-pane" class="phys-pane">
+        <svg id="pinmux-svg" class="pinmux-svg" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <pattern id="pat-pg" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(128,128,128,0.38)" stroke-width="2"></line>
+            </pattern>
+            <pattern id="pat-pruned" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+              <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(148,163,184,0.35)" stroke-width="2"></line>
+            </pattern>
+          </defs>
+          <g id="viewport"></g>
+        </svg>
+        <div id="canvas-hud" class="canvas-hud">
+          <span id="zoom-badge" class="hud-zoom">100%</span>
+          <span class="hud-hint">Scroll Zoom · Drag Pan · DblClick Reset · / Search · Esc Clear</span>
+        </div>
+        <div id="aux-strip" class="aux-strip hidden"></div>
+        <div id="legend-bar" class="legend-bar"></div>
+      </div>
+
+      <div id="table-pane" class="table-pane hidden">
+        <div class="table-wrap">
+          <table id="pad-table" class="pad-table">
+            <thead>
+              <tr>
+                <th data-sort="ring_order">#</th>
+                <th data-sort="pad_name">Pad Name</th>
+                <th data-sort="ball_no">Ball</th>
+                <th data-sort="pad_kind">Kind</th>
+                <th data-sort="side">Side</th>
+                <th data-sort="io_bank">IO Bank</th>
+                <th data-sort="io_voltage">Volt</th>
+                <th data-sort="power_domain">Domain</th>
+                <th data-sort="csr_group">CSR</th>
+                <th data-sort="cell_type">Cell</th>
+                <th data-sort="mode_badge">Mode State</th>
+                <th data-sort="funcs_str">Functions / Analog</th>
+              </tr>
+            </thead>
+            <tbody id="pad-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </main>
+
+    <aside id="drawer" class="drawer hidden">
+      <div id="drawer-hero-bar" class="drawer-hero-bar"></div>
+      <div class="drawer-header">
+        <div class="drawer-head-left">
+          <div id="drawer-ball" class="ball-badge">-</div>
+          <div>
+            <div id="drawer-title" class="drawer-title"></div>
+            <div id="drawer-sub" class="drawer-sub"></div>
+          </div>
+        </div>
+        <div class="drawer-head-actions">
+          <button id="btn-copy-pad" class="btn-mini" type="button" title="Copy pad summary">Copy</button>
+          <button id="btn-close-drawer" class="btn-icon" type="button" title="Close (Esc)" aria-label="Close drawer">
+            <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"></line><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"></line></svg>
+          </button>
+        </div>
+      </div>
+      <div id="drawer-body" class="drawer-body"></div>
+    </aside>
+  </div>
+</div>
+
+<div id="tooltip" class="tooltip hidden"></div>
+
+<script id="pinmux-data" type="application/json">__PINMUX_JSON__</script>
+<script>
+/*__PINMUX_JS__*/
+</script>
+</body>
+</html>

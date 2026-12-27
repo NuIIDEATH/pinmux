@@ -10,13 +10,18 @@ from .utils import sha256_file
 
 INVENTORY = ".pinmux-files.json"
 SNAPSHOT = "pinmux_spec.snapshot.yaml"
-TARGETS = ("rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "manifest")
+TARGETS = ("rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "manifest", "html")
 
 
 def source_digest() -> str:
     root = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(root.rglob("*.py")):
+    paths = [p for p in root.rglob("*.py") if p.is_file()]
+    assets_dir = root / "assets"
+    if assets_dir.is_dir():
+        for ext in ("*.html", "*.css", "*.js"):
+            paths.extend(p for p in assets_dir.rglob(ext) if p.is_file())
+    for path in sorted(set(paths), key=lambda p: p.relative_to(root).as_posix()):
         digest.update(path.relative_to(root).as_posix().encode() + b"\0")
         digest.update(sha256_file(path).encode())
     return digest.hexdigest()

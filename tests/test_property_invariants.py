@@ -17,6 +17,7 @@ from systemrdl import RDLCompiler
 from systemrdl.node import RegNode
 
 from pinmux_gen.csr_adapter import emit_csr_rdl
+from pinmux_gen.emitters.html import emit_html
 from pinmux_gen.emitters.manifest import emit_manifest
 from pinmux_gen.emitters.pkg_pcb import emit_pkg_pcb
 from pinmux_gen.emitters.pnr import emit_pnr
@@ -630,6 +631,7 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
     upf_file = emit_upf(ir, out)
     ver_arts = emit_verify(ir, out)
     pcb_files = emit_pkg_pcb(ir, out)
+    html_file = emit_html(ir, out)
     m_path = emit_manifest(
         ir,
         out,
@@ -640,6 +642,7 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
         upf_file=upf_file,
         verify_artifacts=ver_arts,
         pkg_pcb_files=pcb_files,
+        html_file=html_file,
     )
 
     # I2: Unique artifact paths (case-insensitive) including SDC & verify artifacts
@@ -663,6 +666,7 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
         upf_file,
         *ver_paths,
         *pcb_files,
+        html_file,
         m_path,
     ]
     rel_lower = [
@@ -740,6 +744,7 @@ def test_invariant_adversarial_never_crashes_or_hangs(
         upf_file = emit_upf(ir, out)
         ver_arts = emit_verify(ir, out)
         pcb_files = emit_pkg_pcb(ir, out)
+        html_file = emit_html(ir, out)
         emit_manifest(
             ir,
             out,
@@ -750,6 +755,7 @@ def test_invariant_adversarial_never_crashes_or_hangs(
             upf_file=upf_file,
             verify_artifacts=ver_arts,
             pkg_pcb_files=pcb_files,
+            html_file=html_file,
         )
         for rdl_path in sorted(csr_files.values()):
             rdlc = RDLCompiler()

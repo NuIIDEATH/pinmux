@@ -16,6 +16,7 @@ import yaml
 from . import __version__
 from .csr_adapter import emit_csr_rdl, run_external_csr
 from .elaborator import ElaboratedDesign, elaborate_design
+from .emitters.html import emit_html
 from .emitters.manifest import emit_manifest
 from .emitters.pkg_pcb import emit_pkg_pcb
 from .emitters.pnr import emit_pnr
@@ -49,7 +50,7 @@ def _find_default_asic_tech() -> Path | None:
 @click.group()
 @click.version_option(__version__, prog_name="pinmux_gen")
 def main() -> None:
-    """pinmux_gen: SoC Pinmux compiler (Excel/YAML -> RTL / SystemRDL / PnR / SDC / UPF / Verify / PCB / Manifest)."""
+    """pinmux_gen: SoC Pinmux compiler (Excel/YAML -> RTL / SystemRDL / PnR / SDC / UPF / Verify / PCB / HTML / Manifest)."""
 
 
 _CLI_INPUT_ERRORS = (
@@ -119,7 +120,7 @@ def cmd_lint(spec: Path, tech: Path, csr_tech: Path | None, reg_layout: Path | N
 )
 @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True, help="Output directory")
 @click.option(
-    "--targets", default="all", help="Comma-separated targets: rtl,csr,pnr,sdc,upf,verify,pkg_pcb,manifest,all"
+    "--targets", default="all", help="Comma-separated targets: rtl,csr,pnr,sdc,upf,verify,pkg_pcb,html,manifest,all"
 )
 @click.option("--run-csr", is_flag=True, help="Invoke external csr_gen tool after emitting SystemRDL")
 @click.option("--strict", is_flag=True, help="Treat lint warnings as errors")
@@ -195,6 +196,7 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
     upf_file: Path | None = None
     verify_artifacts: dict[str, Any] = {}
     pkg_pcb_files: list[Path] = []
+    html_file: Path | None = None
 
     if "rtl" in active_targets:
         rtl_files = emit_rtl(design, out_dir)
@@ -216,6 +218,8 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
         verify_artifacts = emit_verify(design, out_dir)
     if "pkg_pcb" in active_targets:
         pkg_pcb_files = emit_pkg_pcb(design, out_dir)
+    if "html" in active_targets:
+        html_file = emit_html(design, out_dir)
     if "manifest" in active_targets:
         emit_manifest(
             design,
@@ -228,6 +232,7 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
             upf_file=upf_file,
             verify_artifacts=verify_artifacts,
             pkg_pcb_files=pkg_pcb_files,
+            html_file=html_file,
         )
 
     return sorted(csr_rdl_files)

@@ -31,6 +31,7 @@ The generator records input, source, and artifact digests, and refuses to overwr
   - **PnR Scripts**: Dialect-pure Synopsys (DC/ICC2) and Cadence (Genus/Innovus Common UI) preserve scripts (`dont_touch` + `ungroup` in `synth`, `size_only` in `pnr`), supporting `wire_bond_single`, `wire_bond_staggered`, and `flip_chip` plus `innovus_check.tcl` database verification hooks.
   - **Formal & Simulation Verification**: Point-to-point connectivity truth tables (`formal_conn_*.csv`) and generated `verify/pinmux_safety_assertions.sv` (S1-S4 hardware safety invariant checker compatible with both `iverilog` and `FORMAL`).
   - **Package & Hardware Handoff**: `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx`, and `diff-pkg` round-trip validation for returned package ballmaps (blocking cross-bank swaps, split diff pairs, tampered analog pins, and duplicate balls).
+  - **Interactive Offline HTML Viewer**: Zero-dependency standalone `html/pinmux_viewer.html` (`--targets html`) with interactive Wire-Bond/Flip-Chip die ring canvas, mode-perspective switching (`POR`/`Func`/`Sleep`/`DFT`/`Timing`), live search, 32-bit WARL CSR bit-field bar, sortable table, and SVG/CSV export.
 - **Byte-Level Determinism**: Consecutive runs produce byte-identical SHA-256 digests across all outputs (including `.xlsx`).
 
 ---
@@ -187,6 +188,8 @@ out/
 │   ├── pcb_symbol_pins.csv
 │   ├── ibis_map.csv
 │   └── hw_pinout_guide.xlsx
+├── html/
+│   └── pinmux_viewer.html             # Standalone offline interactive die-ring & CSR viewer
 └── manifest/
     └── pinmux_manifest.yaml
 ```

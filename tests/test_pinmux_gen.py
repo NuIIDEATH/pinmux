@@ -107,6 +107,7 @@ def test_full_asic_gen_and_rdl_compile(tmp_path: Path) -> None:
     assert (out / "pkg_pcb" / "pcb_symbol_pins.csv").is_file()
     assert (out / "pkg_pcb" / "ibis_map.csv").is_file()
     assert (out / "pkg_pcb" / "hw_pinout_guide.xlsx").is_file()
+    assert (out / "html" / "pinmux_viewer.html").is_file()
     assert (out / "manifest" / "pinmux_manifest.yaml").is_file()
     assert (out / "pinmux_spec.snapshot.yaml").is_file()
 
@@ -136,6 +137,7 @@ def test_full_asic_gen_and_rdl_compile(tmp_path: Path) -> None:
     assert manifest["meta"]["target"] == "asic"
     assert manifest["artifacts"]["verify"]["safety_assertions"] == "verify/pinmux_safety_assertions.sv"
     assert manifest["artifacts"]["verify"]["smoke_tb"] == "verify/tb_pinmux_smoke.sv"
+    assert manifest["artifacts"]["html"]["viewer"] == "html/pinmux_viewer.html"
     assert "UART0_RX" in manifest["signal_to_pads"]
     assert manifest["signal_to_pads"]["UART0_RX"]["in_mux_reg"] == "IN_MUX_UART0_RX"
 
