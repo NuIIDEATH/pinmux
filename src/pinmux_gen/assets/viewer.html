@@ -20,6 +20,10 @@
     </div>
     <div class="controls">
       <label class="ctrl-group">
+        <span>Mode</span>
+        <select id="sel-mode"></select>
+      </label>
+      <label class="ctrl-group">
         <span>Color</span>
         <select id="sel-color">
           <option value="io_bank">IO_Bank</option>
@@ -30,28 +34,25 @@
           <option value="mode_state">Mode State</option>
         </select>
       </label>
-      <label class="ctrl-group">
-        <span>Mode</span>
-        <select id="sel-mode"></select>
-      </label>
       <span class="ctrl-sep"></span>
       <div class="search-box">
-        <input id="inp-search" type="text" placeholder="Search pad, ball, signal, IP, cell..." autocomplete="off">
+        <span class="search-ico" aria-hidden="true">🔍</span>
+        <input id="inp-search" type="text" placeholder="Search pad, ball, signal, IP..." autocomplete="off">
         <span id="search-count" class="search-count"></span>
+        <kbd class="kbd-badge">/</kbd>
         <button id="btn-clear-search" class="btn-icon" title="Clear search (Esc)" type="button" aria-label="Clear search">
-          <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"></line><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"></line></svg>
+          <svg width="13" height="13" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"></line><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"></line></svg>
         </button>
       </div>
       <span class="ctrl-sep"></span>
       <div class="seg-toggle" role="group" aria-label="View mode">
-        <button id="btn-view-phys" class="seg-btn active" type="button">Physical</button>
-        <button id="btn-view-table" class="seg-btn" type="button">Table</button>
+        <button id="btn-view-phys" class="seg-btn active" type="button">🔲 Physical</button>
+        <button id="btn-view-table" class="seg-btn" type="button">📋 Table <span id="badge-table-cnt" class="tab-count">0</span></button>
       </div>
-      <button id="btn-cw" class="btn" type="button" title="Toggle ring winding direction">CW</button>
-      <button id="btn-theme" class="btn" type="button" title="Toggle Dark/Light theme">Light</button>
-      <button id="btn-reset" class="btn" type="button">Reset View</button>
-      <button id="btn-export-svg" class="btn" type="button">Export SVG</button>
-      <button id="btn-export-csv" class="btn" type="button">Export CSV</button>
+      <button id="btn-cw" class="btn" type="button" title="Toggle ring winding direction">🔃 CW</button>
+      <button id="btn-export-svg" class="btn" type="button">🖼️ SVG</button>
+      <button id="btn-export-csv" class="btn" type="button">📄 CSV</button>
+      <button id="btn-theme" class="btn" type="button" title="Toggle Dark/Light theme">🌙 Dark</button>
     </div>
   </header>
 
@@ -59,11 +60,11 @@
     <aside id="sidebar" class="sidebar">
       <div class="sidebar-header">
         <div class="sidebar-tabs" id="sidebar-tabs">
-          <button class="tab-btn active" data-tab="banks" type="button">Banks</button>
-          <button class="tab-btn" data-tab="domains" type="button">Domains</button>
-          <button class="tab-btn" data-tab="ips" type="button">IPs</button>
-          <button class="tab-btn" data-tab="inmux" type="button">IN_MUX</button>
-          <button class="tab-btn" data-tab="special" type="button">Special</button>
+          <button class="tab-btn active" data-tab="banks" type="button">⚡ Banks <span class="tab-count" data-cnt="banks">0</span></button>
+          <button class="tab-btn" data-tab="domains" type="button">🔋 Domains <span class="tab-count" data-cnt="domains">0</span></button>
+          <button class="tab-btn" data-tab="ips" type="button">🧩 IPs <span class="tab-count" data-cnt="ips">0</span></button>
+          <button class="tab-btn" data-tab="inmux" type="button">🔀 IN_MUX <span class="tab-count" data-cnt="inmux">0</span></button>
+          <button class="tab-btn" data-tab="special" type="button">⭐ Special <span class="tab-count" data-cnt="special">0</span></button>
         </div>
         <button id="btn-collapse-sidebar" class="btn-icon" type="button" title="Toggle sidebar" aria-label="Toggle sidebar">
           <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="8.5 3.5 5 7 8.5 10.5"></polyline><polyline points="11.5 3.5 8 7 11.5 10.5"></polyline></svg>
@@ -71,30 +72,35 @@
       </div>
       <div id="filter-banner" class="filter-banner hidden">
         <span id="filter-label"></span>
-        <button id="btn-clear-filter" class="btn-mini" type="button">Clear</button>
+        <button id="btn-clear-filter" class="btn-mini" type="button">Clear <kbd class="kbd-badge">ESC</kbd></button>
       </div>
       <div id="sidebar-body" class="sidebar-body"></div>
     </aside>
 
     <main class="stage">
       <div id="phys-pane" class="phys-pane">
-        <svg id="pinmux-svg" class="pinmux-svg" xmlns="http://www.w3.org/2000/svg">
-          <defs>
-            <pattern id="pat-pg" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(128,128,128,0.38)" stroke-width="2"></line>
-            </pattern>
-            <pattern id="pat-pruned" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-              <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(148,163,184,0.35)" stroke-width="2"></line>
-            </pattern>
-          </defs>
-          <g id="viewport"></g>
-        </svg>
-        <div id="canvas-hud" class="canvas-hud">
-          <span id="zoom-badge" class="hud-zoom">100%</span>
-          <span class="hud-hint">Scroll Zoom · Drag Pan · DblClick Reset · / Search · Esc Clear</span>
+        <div class="canvas-wrap">
+          <svg id="pinmux-svg" class="pinmux-svg" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <pattern id="pat-pg" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(128,128,128,0.38)" stroke-width="2"></line>
+              </pattern>
+              <pattern id="pat-pruned" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+                <line x1="0" y1="0" x2="0" y2="6" stroke="rgba(148,163,184,0.35)" stroke-width="2"></line>
+              </pattern>
+            </defs>
+            <g id="viewport"></g>
+          </svg>
+          <div id="legend-bar" class="legend-bar"></div>
+          <div id="canvas-hud" class="canvas-hud">
+            <button id="btn-zoom-out" class="hud-btn" type="button" title="Zoom out">-</button>
+            <span id="zoom-badge" class="hud-zoom">100%</span>
+            <button id="btn-zoom-in" class="hud-btn" type="button" title="Zoom in">+</button>
+            <span class="hud-sep"></span>
+            <button id="btn-reset" class="hud-btn" type="button" title="Reset view (double-click)">🎯 Reset</button>
+          </div>
         </div>
         <div id="aux-strip" class="aux-strip hidden"></div>
-        <div id="legend-bar" class="legend-bar"></div>
       </div>
 
       <div id="table-pane" class="table-pane hidden">
@@ -133,7 +139,7 @@
           </div>
         </div>
         <div class="drawer-head-actions">
-          <button id="btn-copy-pad" class="btn-mini" type="button" title="Copy pad summary">Copy</button>
+          <button id="btn-copy-pad" class="btn-mini" type="button" title="Copy pad summary">📋 Copy</button>
           <button id="btn-close-drawer" class="btn-icon" type="button" title="Close (Esc)" aria-label="Close drawer">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><line x1="3.5" y1="3.5" x2="10.5" y2="10.5"></line><line x1="10.5" y1="3.5" x2="3.5" y2="10.5"></line></svg>
           </button>

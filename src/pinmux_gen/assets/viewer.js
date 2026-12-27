@@ -3,11 +3,11 @@
 
   const SVG_NS = "http://www.w3.org/2000/svg";
 
-  // High-distinction, low-glare engineering palette
+  // Muted, matte high-distinction engineering palette
   const PALETTE = [
-    "#38bdf8", "#34d399", "#fbbf24", "#f472b6", "#a78bfa",
-    "#fb923c", "#2dd4bf", "#60a5fa", "#4ade80", "#e879f9",
-    "#facc15", "#22d3ee", "#818cf8", "#fb7185", "#a3e635"
+    "#38bdf8", "#34d399", "#f59e0b", "#ec4899", "#8b5cf6",
+    "#f97316", "#14b8a6", "#60a5fa", "#4ade80", "#d946ef",
+    "#eab308", "#06b6d4", "#818cf8", "#fb7185", "#84cc16"
   ];
 
   const MODE_COLORS = {
@@ -41,27 +41,26 @@
     ANA_MIXED: "#ec4899",
     ANA_CELL: "#db2777",
     ANA_DIRECT: "#be185d",
-    PG: "#ef4444",
+    PG: "#dc2626",
     POC: "#c026d3",
-    CORNER: "#64748b",
-    BREAKER: "#f59e0b"
+    CORNER: "#525b6e",
+    BREAKER: "#d97706"
   };
 
   const AUX_KINDS = new Set(["CORNER", "BREAKER", "POC"]);
-  const HIGH_OPACITY_KINDS = new Set(["PG", "BREAKER", "POC"]);
 
   const CSR_SHORT_NAMES = {
-    FUNC_SEL: "FUNC",
-    PULL: "PULL",
-    DS: "DS",
-    SMT: "SMT",
-    SR: "SR",
-    IE_OVR_EN: "IE_E",
-    IE_OVR_VAL: "IE_V",
-    OE_OVR_EN: "OE_E",
-    OE_OVR_VAL: "OE_V",
-    ANA_EN: "ANA",
-    SLEEP_MODE: "SLEEP"
+    FUNC_SEL: ["FUNC", ""],
+    PULL: ["PULL", ""],
+    DS: ["DS", ""],
+    SMT: ["SMT", ""],
+    SR: ["SR", ""],
+    IE_OVR_EN: ["IE", "EN"],
+    IE_OVR_VAL: ["IE", "VAL"],
+    OE_OVR_EN: ["OE", "EN"],
+    OE_OVR_VAL: ["OE", "VAL"],
+    ANA_EN: ["ANA", "EN"],
+    SLEEP_MODE: ["SLEEP", ""]
   };
 
   const dataEl = document.getElementById("pinmux-data");
@@ -212,6 +211,32 @@
     return Array.from(seen.entries()).sort((a, b) => a[0].localeCompare(b[0]));
   }
 
+  function computeIpMap() {
+    const ipMap = new Map();
+    for (const p of PADS) {
+      for (const f of (p.funcs || [])) {
+        if (!f.signal || f.signal === "RSVD") continue;
+        const ip = f.owner_ip || "unassigned";
+        if (!ipMap.has(ip)) ipMap.set(ip, { pads: new Set(), sigs: new Set() });
+        ipMap.get(ip).pads.add(p.pad_name);
+        ipMap.get(ip).sigs.add(f.signal);
+      }
+    }
+    return ipMap;
+  }
+
+  function computeSpecialGroups() {
+    return [
+      ["Clocks", PADS.filter((p) => (p.funcs || []).some((f) => f.is_clock)).map((p) => p.pad_name)],
+      ["Straps", PADS.filter((p) => Boolean(p.strap_sig)).map((p) => p.pad_name)],
+      ["Diff Pairs", PADS.filter((p) => Boolean(p.diff_pair)).map((p) => p.pad_name)],
+      ["Soft-Ret / AON Stage", PADS.filter((p) => p.aon && p.aon.needs_aon_stage).map((p) => p.pad_name)],
+      ["Open-Drain (OD)", PADS.filter((p) => p.od_capable).map((p) => p.pad_name)],
+      ["Analog (Mixed/Cell/Direct)", PADS.filter((p) => p.pad_kind.startsWith("ANA_")).map((p) => p.pad_name)],
+      ["Unbonded (NC)", PADS.filter((p) => p.is_nc).map((p) => p.pad_name)]
+    ];
+  }
+
   // ---- DOM References ----
   const dom = {
     chipName: document.getElementById("chip-name"),
@@ -225,7 +250,10 @@
     btnClearSearch: document.getElementById("btn-clear-search"),
     btnViewPhys: document.getElementById("btn-view-phys"),
     btnViewTable: document.getElementById("btn-view-table"),
+    badgeTableCnt: document.getElementById("badge-table-cnt"),
     btnCw: document.getElementById("btn-cw"),
+    btnZoomOut: document.getElementById("btn-zoom-out"),
+    btnZoomIn: document.getElementById("btn-zoom-in"),
     btnTheme: document.getElementById("btn-theme"),
     btnReset: document.getElementById("btn-reset"),
     btnExportSvg: document.getElementById("btn-export-svg"),
@@ -262,10 +290,11 @@
     document.title = (meta.chip_name || "pinmux") + " - pinmux_gen Viewer";
     dom.chipName.textContent = meta.chip_name || "soc_top";
     dom.badgeTarget.textContent = (meta.target || "asic").toUpperCase();
-    dom.badgePkg.textContent = meta.pkg_style || "wire_bond_single";
-    dom.badgeCounts.textContent =
-      (c.total || PADS.length) + " pads (" + (c.signal || 0) + " sig, " + (c.pg || 0) + " PG, " + (c.nc || 0) + " NC)";
-    if (meta.pkg_style === "flip_chip") dom.btnCw.classList.add("hidden");
+    dom.badgePkg.textContent = (meta.pkg_style || "wire_bond_single").toUpperCase();
+    dom.badgeCounts.textContent = (c.total || PADS.length) + " PADS";
+    if (meta.pkg_style === "flip_chip") {
+      dom.btnCw.classList.add("hidden");
+    }
 
     clearNode(dom.selMode);
     for (const m of (DATA.modes || [])) {
@@ -273,6 +302,26 @@
       opt.value = m.id;
       if (m.id === state.mode) opt.selected = true;
       dom.selMode.appendChild(opt);
+    }
+
+    // Populate sidebar tab count micro-badges
+    const ipMap = computeIpMap();
+    const specialUnique = new Set();
+    for (const [, list] of computeSpecialGroups()) {
+      for (const nm of list) specialUnique.add(nm);
+    }
+    const counts = {
+      banks: (DATA.banks || []).length,
+      domains: (DATA.domains || []).length,
+      ips: ipMap.size,
+      inmux: (DATA.in_muxes || []).length,
+      special: specialUnique.size
+    };
+    for (const span of dom.sidebarTabs.querySelectorAll(".tab-count[data-cnt]")) {
+      const key = span.dataset.cnt;
+      if (Object.prototype.hasOwnProperty.call(counts, key)) {
+        span.textContent = String(counts[key]);
+      }
     }
   }
 
@@ -308,6 +357,19 @@
     state.animId = requestAnimationFrame(step);
   }
 
+  function zoomByCenter(factor) {
+    cancelAnim();
+    const rect = dom.svg.getBoundingClientRect();
+    const cx = Math.max(rect.width || 900, 200) / 2;
+    const cy = Math.max(rect.height || 640, 200) / 2;
+    const ns = Math.min(6, Math.max(0.1, state.scale * factor));
+    const ratio = ns / state.scale;
+    state.tx = cx - (cx - state.tx) * ratio;
+    state.ty = cy - (cy - state.ty) * ratio;
+    state.scale = ns;
+    applyTransform();
+  }
+
   function focusPadNames(names) {
     if (state.view !== "phys" || !names || !names.length) return;
     let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
@@ -325,7 +387,7 @@
     const rect = dom.svg.getBoundingClientRect();
     const vw = Math.max(rect.width || 900, 200);
     const vh = Math.max(rect.height || 640, 200);
-    const pad = 90;
+    const pad = 96;
     const bw = Math.max(maxX - minX, 80);
     const bh = Math.max(maxY - minY, 80);
     const s = Math.min(2.2, Math.max(0.2, Math.min((vw - pad * 2) / bw, (vh - pad * 2) / bh)));
@@ -404,29 +466,22 @@
         dom.sidebarBody.appendChild(card);
       }
     } else if (tab === "ips") {
-      const ipMap = new Map();
-      for (const p of PADS) {
-        for (const f of (p.funcs || [])) {
-          if (!f.signal || f.signal === "RSVD") continue;
-          const ip = f.owner_ip || "unassigned";
-          if (!ipMap.has(ip)) ipMap.set(ip, { pads: new Set(), sigs: new Set() });
-          ipMap.get(ip).pads.add(p.pad_name);
-          ipMap.get(ip).sigs.add(f.signal);
-        }
-      }
+      const ipMap = computeIpMap();
       for (const ip of Array.from(ipMap.keys()).sort()) {
         const info = ipMap.get(ip);
         const card = el("div", "idx-card" + (state.filter && state.filter.label === "IP: " + ip ? " active" : ""));
         const row = el("div", "idx-row");
         row.appendChild(el("span", "idx-title", ip));
-        row.appendChild(el("span", "pill pill-muted", info.sigs.size + " sigs / " + info.pads.size + " pads"));
+        row.appendChild(el("span", "pill pill-muted", info.sigs.size + " sig / " + info.pads.size + " pad"));
         card.appendChild(row);
         card.addEventListener("click", () => setFilter("IP: " + ip, Array.from(info.pads)));
         dom.sidebarBody.appendChild(card);
       }
     } else if (tab === "inmux") {
       if (!(DATA.in_muxes || []).length) {
-        dom.sidebarBody.appendChild(el("div", "idx-sub", "No multi-source IN_MUX signals."));
+        const empty = el("div", "idx-card");
+        empty.appendChild(el("div", "idx-sub", "No multi-source IN_MUX signals."));
+        dom.sidebarBody.appendChild(empty);
       }
       for (const im of (DATA.in_muxes || [])) {
         const pads = im.sources.map((s) => s.pad_name);
@@ -440,16 +495,7 @@
         dom.sidebarBody.appendChild(card);
       }
     } else if (tab === "special") {
-      const groups = [
-        ["Clocks", PADS.filter((p) => (p.funcs || []).some((f) => f.is_clock)).map((p) => p.pad_name)],
-        ["Straps", PADS.filter((p) => Boolean(p.strap_sig)).map((p) => p.pad_name)],
-        ["Diff Pairs", PADS.filter((p) => Boolean(p.diff_pair)).map((p) => p.pad_name)],
-        ["Soft-Ret / AON Stage", PADS.filter((p) => p.aon && p.aon.needs_aon_stage).map((p) => p.pad_name)],
-        ["Open-Drain (OD)", PADS.filter((p) => p.od_capable).map((p) => p.pad_name)],
-        ["Analog (Mixed/Cell/Direct)", PADS.filter((p) => p.pad_kind.startsWith("ANA_")).map((p) => p.pad_name)],
-        ["Unbonded (NC)", PADS.filter((p) => p.is_nc).map((p) => p.pad_name)]
-      ];
-      for (const [label, list] of groups) {
+      for (const [label, list] of computeSpecialGroups()) {
         const card = el("div", "idx-card" + (state.filter && state.filter.label === "Special: " + label ? " active" : ""));
         const row = el("div", "idx-row");
         row.appendChild(el("span", "idx-title", label));
@@ -461,7 +507,7 @@
     }
   }
 
-  // ---- Legend ----
+  // ---- Floating Legend ----
   function renderLegend() {
     clearNode(dom.legendBar);
     for (const [k, info] of getLegendEntries()) {
@@ -495,7 +541,7 @@
     const vw = Math.max(rect.width || 900, 200);
     const vh = Math.max(rect.height || 640, 200);
     const b = state.bounds;
-    const pad = 36;
+    const pad = 40;
     const s = Math.min((vw - pad * 2) / Math.max(b.w, 1), (vh - pad * 2) / Math.max(b.h, 1), 1.8);
     state.scale = Math.max(0.12, s);
     state.tx = (vw - b.w * state.scale) / 2 - b.x * state.scale;
@@ -509,12 +555,11 @@
     if (state.selectedPad === p.pad_name) g.classList.add("selected");
 
     const col = padColor(p);
-    const fillOpacity = HIGH_OPACITY_KINDS.has(p.pad_kind) ? 0.65 : (p.pad_kind === "CORNER" ? 0.45 : 0.28);
     let shape;
     if (p.pad_kind === "BREAKER") {
       shape = svgEl("rect", {
         class: "pad-shape", x: x, y: y, width: w, height: h,
-        fill: "#f59e0b", "fill-opacity": 0.68, stroke: "#f59e0b", "stroke-width": 1.6, rx: 1.5
+        fill: "#d97706", "fill-opacity": 0.88, stroke: "var(--stage-bg)", "stroke-width": 1.2, rx: 1.5
       });
     } else if (p.pad_kind === "POC") {
       const cx = x + w / 2;
@@ -522,33 +567,32 @@
       const pts = cx + "," + y + " " + (x + w) + "," + cy + " " + cx + "," + (y + h) + " " + x + "," + cy;
       shape = svgEl("polygon", {
         class: "pad-shape", points: pts,
-        fill: col, "fill-opacity": 0.65, stroke: col, "stroke-width": 1.6
+        fill: col, "fill-opacity": 0.88, stroke: "var(--stage-bg)", "stroke-width": 1.2
+      });
+    } else if (p.is_nc) {
+      shape = svgEl("rect", {
+        class: "pad-shape", x: x, y: y, width: w, height: h,
+        fill: "#64748b", "fill-opacity": 0.24, stroke: col, "stroke-width": 1.3,
+        "stroke-dasharray": "3 2", rx: 2
       });
     } else {
-      const attrs = {
+      shape = svgEl("rect", {
         class: "pad-shape", x: x, y: y, width: w, height: h,
-        fill: col, "fill-opacity": fillOpacity, stroke: col, "stroke-width": 1.5, rx: 2.5
-      };
-      if (p.is_nc) {
-        attrs["stroke-dasharray"] = "3 2";
-      } else if (p.pad_kind.startsWith("ANA_")) {
-        attrs["stroke-width"] = 1.9;
-      }
-      shape = svgEl("rect", attrs);
+        fill: col, "fill-opacity": 0.86, stroke: "var(--stage-bg)", "stroke-width": 1.2, rx: 2
+      });
     }
     g.appendChild(shape);
 
     if (p.pad_kind === "PG") {
       g.appendChild(svgEl("rect", {
-        x: x, y: y, width: w, height: h, fill: "url(#pat-pg)", "pointer-events": "none", rx: 2.5
+        x: x, y: y, width: w, height: h, fill: "url(#pat-pg)", "pointer-events": "none", rx: 2
       }));
     }
 
     const cx = x + w / 2;
     const cy = y + h / 2;
 
-    // Optional mini Ball_No inside pad when spacious
-    if (padWForBall >= 14 && PADS.length <= 160 && p.ball_no && p.pad_kind !== "CORNER" && p.pad_kind !== "BREAKER" && p.pad_kind !== "POC") {
+    if (padWForBall >= 14 && PADS.length <= 160 && p.ball_no && !p.is_nc && p.pad_kind !== "CORNER" && p.pad_kind !== "BREAKER" && p.pad_kind !== "POC") {
       const bLbl = svgEl("text", {
         class: "pad-ball-label pad-label-detail",
         x: cx, y: cy + 2.5, "text-anchor": "middle", "font-size": 7
@@ -557,7 +601,6 @@
       g.appendChild(bLbl);
     }
 
-    // Pad name outside die
     const lbl = svgEl("text", { class: "pad-label pad-label-detail", "font-size": 9 });
     lbl.textContent = p.pad_name;
     if (side === "N") {
@@ -614,12 +657,12 @@
     const ringGap = isStaggered ? 26 : 0;
     const cornerSz = 26;
     const fingerGap = 10;
-    const margin = 152;
+    const margin = 128;
 
     const maxH = Math.max(sides.N.length, sides.S.length, 6);
     const maxV = Math.max(sides.E.length, sides.W.length, 6);
-    const spanW = Math.max(maxH * pitch + 32, 260);
-    const spanH = Math.max(maxV * pitch + 32, 200);
+    const spanW = Math.max(maxH * pitch + 44, 280);
+    const spanH = Math.max(maxV * pitch + 44, 220);
     const dieX = margin + cornerSz + padD + ringGap + fingerGap;
     const dieY = margin + cornerSz + padD + ringGap + fingerGap;
 
@@ -644,13 +687,12 @@
       }));
     }
 
-    // Inner Die Core
+    // Inner Silicon Die Core
     dom.viewport.appendChild(svgEl("rect", { class: "die-rect", x: dieX, y: dieY, width: spanW, height: spanH }));
 
-    // 4-corner alignment crosshairs inside die
-    const chOff = 12, chLen = 6;
+    // 4-corner alignment crosshairs
+    const chOff = 14, chLen = 5;
     for (const [cx, cy] of [
-      [dieX + chOff, dieY + chOff],
       [dieX + spanW - chOff, dieY + chOff],
       [dieX + spanW - chOff, dieY + spanH - chOff],
       [dieX + chOff, dieY + spanH - chOff]
@@ -659,42 +701,35 @@
       dom.viewport.appendChild(svgEl("line", { class: "die-crosshair", x1: cx, y1: cy - chLen, x2: cx, y2: cy + chLen }));
     }
 
-    // NW Corner Pin-1 Chamfer Triangle
-    const p1 = 16;
-    dom.viewport.appendChild(svgEl("polygon", {
-      class: "pin1-mark",
-      points: (dieX + 3) + "," + (dieY + 3) + " " + (dieX + 3 + p1) + "," + (dieY + 3) + " " + (dieX + 3) + "," + (dieY + 3 + p1)
-    }));
+    // NW Corner Circular Pin-1 Dimple (Concentric IC Marking)
+    const p1x = dieX + 18;
+    const p1y = dieY + 18;
+    dom.viewport.appendChild(svgEl("circle", { class: "pin1-ring", cx: p1x, cy: p1y, r: 6 }));
+    dom.viewport.appendChild(svgEl("circle", { class: "pin1-dot", cx: p1x, cy: p1y, r: 2.5 }));
 
-    // Center Chip Telemetry Nameplate
+    // Center IC Laser Marking
     const meta = DATA.meta || {};
     const c = meta.counts || {};
     const midX = dieX + spanW / 2;
     const midY = dieY + spanH / 2;
-    const title = svgEl("text", { class: "die-title", x: midX, y: midY - 22, "font-size": 17 });
-    title.textContent = meta.chip_name || "SoC";
+    const title = svgEl("text", { class: "die-title", x: midX, y: midY - 12, "font-size": 19 });
+    title.textContent = (meta.chip_name || "SOC").toUpperCase();
     dom.viewport.appendChild(title);
 
-    const sub1 = svgEl("text", { class: "die-sub", x: midX, y: midY - 4, "font-size": 11 });
-    sub1.textContent = (meta.target || "asic").toUpperCase() + " \u00b7 " + (meta.pkg_style || "wire_bond_single");
+    const sub1 = svgEl("text", { class: "die-sub", x: midX, y: midY + 7, "font-size": 10.5 });
+    sub1.textContent = (meta.target || "asic").toUpperCase() + " \u00b7 " + (meta.pkg_style || "wire_bond_single").toUpperCase();
     dom.viewport.appendChild(sub1);
 
-    const sub2 = svgEl("text", { class: "die-sub", x: midX, y: midY + 12, "font-size": 10 });
+    const sub2 = svgEl("text", { class: "die-sub", x: midX, y: midY + 23, "font-size": 9.5 });
     sub2.textContent =
-      (c.total || PADS.length) + " total \u00b7 " + (c.signal || 0) + " sig \u00b7 " +
+      (c.total || PADS.length) + " PADS \u00b7 " + (c.signal || 0) + " SIG \u00b7 " +
       (c.pg || 0) + " PG \u00b7 " + (c.nc || 0) + " NC";
     dom.viewport.appendChild(sub2);
 
+    // Mode status line below center laser marking (keeps S-edge clear)
     const activeModeObj = (DATA.modes || []).find((m) => m.id === state.mode);
-    const modeTxt = activeModeObj ? activeModeObj.label : state.mode;
-    const pillW = Math.max(110, modeTxt.length * 6.8 + 22);
-    dom.viewport.appendChild(svgEl("rect", {
-      x: midX - pillW / 2, y: midY + 21, width: pillW, height: 20, rx: 10,
-      fill: "var(--accent-soft)", stroke: "var(--accent)", "stroke-width": 1.2
-    }));
-    const modeLbl = svgEl("text", {
-      class: "die-sub", x: midX, y: midY + 34, "font-size": 10, fill: "var(--accent-text)", "font-weight": "700"
-    });
+    const modeTxt = "MODE: " + (activeModeObj ? activeModeObj.label : state.mode) + "  \u00b7  COLOR: " + state.colorBy;
+    const modeLbl = svgEl("text", { class: "die-mode-bar", x: midX, y: midY + 42, "font-size": 9 });
     modeLbl.textContent = modeTxt;
     dom.viewport.appendChild(modeLbl);
 
@@ -714,30 +749,30 @@
     const placeSide = (list, side) => {
       const n = list.length;
       if (!n) return;
-      const step = (side === "N" || side === "S" ? spanW - 28 : spanH - 28) / Math.max(n, 1);
+      const step = (side === "N" || side === "S" ? spanW - 40 : spanH - 40) / Math.max(n, 1);
       for (let i = 0; i < n; i += 1) {
         const p = list[i];
         const isInner = isStaggered && p.ring_row === "INNER";
         const rOff = isInner ? 0 : ringGap;
         let x, y, w, h, fx1, fy1, fx2, fy2;
         if (side === "N") {
-          x = dieX + 14 + i * step + (step - padW) / 2;
+          x = dieX + 20 + i * step + (step - padW) / 2;
           y = dieY - fingerGap - padD - rOff;
           w = padW; h = padD;
           fx1 = x + w / 2; fy1 = y + h; fx2 = fx1; fy2 = dieY;
         } else if (side === "S") {
-          x = dieX + 14 + i * step + (step - padW) / 2;
+          x = dieX + 20 + i * step + (step - padW) / 2;
           y = dieY + spanH + fingerGap + rOff;
           w = padW; h = padD;
           fx1 = x + w / 2; fy1 = y; fx2 = fx1; fy2 = dieY + spanH;
         } else if (side === "E") {
           x = dieX + spanW + fingerGap + rOff;
-          y = dieY + 14 + i * step + (step - padW) / 2;
+          y = dieY + 20 + i * step + (step - padW) / 2;
           w = padD; h = padW;
           fx1 = x; fy1 = y + h / 2; fx2 = dieX + spanW; fy2 = fy1;
         } else {
           x = dieX - fingerGap - padD - rOff;
-          y = dieY + 14 + i * step + (step - padW) / 2;
+          y = dieY + 20 + i * step + (step - padW) / 2;
           w = padD; h = padW;
           fx1 = x + w; fy1 = y + h / 2; fx2 = dieX; fy2 = fy1;
         }
@@ -750,9 +785,9 @@
     placeSide(sides.S, "S");
     placeSide(sides.W, "W");
 
-    // Outer IO_Bank grouping brackets when colorBy === "io_bank"
+    // Inner-edge Bank Color Strips inside Die (zero overlap with outer labels)
     if (state.colorBy === "io_bank") {
-      const drawBankBrackets = (list, side) => {
+      const drawInnerBankStrips = (list, side) => {
         const runs = [];
         let cur = null;
         for (const p of list) {
@@ -767,75 +802,88 @@
             cur.pads.push(p);
           }
         }
-        const brkOff = PADS.length > 160 ? 64 : 82;
+        const inset = 5;
+        const barT = 4;
         for (const r of runs) {
           const first = state.padCoords.get(r.pads[0].pad_name);
           const last = state.padCoords.get(r.pads[r.pads.length - 1].pad_name);
           if (!first || !last) continue;
+          const bCol = colorMaps.io_bank.get(r.bank) || "#38bdf8";
           const bInfo = BANK_BY_NAME.get(r.bank);
           const lblTxt = bInfo && bInfo.nominal_voltage ? (r.bank + " \u00b7 " + bInfo.nominal_voltage) : r.bank;
-          const tick = 6;
           if (side === "N") {
-            const x1 = Math.min(first.x, last.x);
-            const x2 = Math.max(first.x + first.w, last.x + last.w);
-            const yBase = dieY - fingerGap - padD - ringGap - brkOff;
-            dom.viewport.appendChild(svgEl("path", {
-              class: "bank-bracket pad-label-detail",
-              d: "M " + x1 + " " + (yBase + tick) + " L " + x1 + " " + yBase + " L " + x2 + " " + yBase + " L " + x2 + " " + (yBase + tick)
+            const x1 = Math.max(dieX + 28, Math.min(first.x, last.x));
+            const x2 = Math.min(dieX + spanW - 14, Math.max(first.x + first.w, last.x + last.w));
+            if (x2 <= x1 + 4) continue;
+            dom.viewport.appendChild(svgEl("rect", {
+              class: "bank-strip", x: x1, y: dieY + inset, width: x2 - x1, height: barT,
+              rx: 2, fill: bCol, "fill-opacity": 0.85
             }));
-            const t = svgEl("text", {
-              class: "bank-bracket-lbl pad-label-detail", x: (x1 + x2) / 2, y: yBase - 4, "text-anchor": "middle"
-            });
-            t.textContent = lblTxt;
-            dom.viewport.appendChild(t);
+            if (x2 - x1 >= 34) {
+              const t = svgEl("text", {
+                class: "bank-strip-lbl pad-label-detail", x: (x1 + x2) / 2, y: dieY + inset + barT + 10, "text-anchor": "middle"
+              });
+              t.textContent = lblTxt;
+              dom.viewport.appendChild(t);
+            }
           } else if (side === "S") {
-            const x1 = Math.min(first.x, last.x);
-            const x2 = Math.max(first.x + first.w, last.x + last.w);
-            const yBase = dieY + spanH + fingerGap + padD + ringGap + brkOff;
-            dom.viewport.appendChild(svgEl("path", {
-              class: "bank-bracket pad-label-detail",
-              d: "M " + x1 + " " + (yBase - tick) + " L " + x1 + " " + yBase + " L " + x2 + " " + yBase + " L " + x2 + " " + (yBase - tick)
+            const x1 = Math.max(dieX + 14, Math.min(first.x, last.x));
+            const x2 = Math.min(dieX + spanW - 14, Math.max(first.x + first.w, last.x + last.w));
+            if (x2 <= x1 + 4) continue;
+            dom.viewport.appendChild(svgEl("rect", {
+              class: "bank-strip", x: x1, y: dieY + spanH - inset - barT, width: x2 - x1, height: barT,
+              rx: 2, fill: bCol, "fill-opacity": 0.85
             }));
-            const t = svgEl("text", {
-              class: "bank-bracket-lbl pad-label-detail", x: (x1 + x2) / 2, y: yBase + 11, "text-anchor": "middle"
-            });
-            t.textContent = lblTxt;
-            dom.viewport.appendChild(t);
+            if (x2 - x1 >= 34) {
+              const t = svgEl("text", {
+                class: "bank-strip-lbl pad-label-detail", x: (x1 + x2) / 2, y: dieY + spanH - inset - barT - 4, "text-anchor": "middle"
+              });
+              t.textContent = lblTxt;
+              dom.viewport.appendChild(t);
+            }
           } else if (side === "E") {
-            const y1 = Math.min(first.y, last.y);
-            const y2 = Math.max(first.y + first.h, last.y + last.h);
-            const xBase = dieX + spanW + fingerGap + padD + ringGap + brkOff + 14;
-            dom.viewport.appendChild(svgEl("path", {
-              class: "bank-bracket pad-label-detail",
-              d: "M " + (xBase - tick) + " " + y1 + " L " + xBase + " " + y1 + " L " + xBase + " " + y2 + " L " + (xBase - tick) + " " + y2
+            const y1 = Math.max(dieY + 14, Math.min(first.y, last.y));
+            const y2 = Math.min(dieY + spanH - 14, Math.max(first.y + first.h, last.y + last.h));
+            if (y2 <= y1 + 4) continue;
+            dom.viewport.appendChild(svgEl("rect", {
+              class: "bank-strip", x: dieX + spanW - inset - barT, y: y1, width: barT, height: y2 - y1,
+              rx: 2, fill: bCol, "fill-opacity": 0.85
             }));
-            const t = svgEl("text", {
-              class: "bank-bracket-lbl pad-label-detail", x: xBase + 5, y: (y1 + y2) / 2 + 3,
-              transform: "rotate(90," + (xBase + 5) + "," + ((y1 + y2) / 2) + ")", "text-anchor": "middle"
-            });
-            t.textContent = lblTxt;
-            dom.viewport.appendChild(t);
+            if (y2 - y1 >= 34) {
+              const tx = dieX + spanW - inset - barT - 7;
+              const ty = (y1 + y2) / 2;
+              const t = svgEl("text", {
+                class: "bank-strip-lbl pad-label-detail", x: tx, y: ty,
+                transform: "rotate(-90," + tx + "," + ty + ")", "text-anchor": "middle"
+              });
+              t.textContent = lblTxt;
+              dom.viewport.appendChild(t);
+            }
           } else if (side === "W") {
-            const y1 = Math.min(first.y, last.y);
-            const y2 = Math.max(first.y + first.h, last.y + last.h);
-            const xBase = dieX - fingerGap - padD - ringGap - brkOff - 14;
-            dom.viewport.appendChild(svgEl("path", {
-              class: "bank-bracket pad-label-detail",
-              d: "M " + (xBase + tick) + " " + y1 + " L " + xBase + " " + y1 + " L " + xBase + " " + y2 + " L " + (xBase + tick) + " " + y2
+            const y1 = Math.max(dieY + 28, Math.min(first.y, last.y));
+            const y2 = Math.min(dieY + spanH - 14, Math.max(first.y + first.h, last.y + last.h));
+            if (y2 <= y1 + 4) continue;
+            dom.viewport.appendChild(svgEl("rect", {
+              class: "bank-strip", x: dieX + inset, y: y1, width: barT, height: y2 - y1,
+              rx: 2, fill: bCol, "fill-opacity": 0.85
             }));
-            const t = svgEl("text", {
-              class: "bank-bracket-lbl pad-label-detail", x: xBase - 5, y: (y1 + y2) / 2 + 3,
-              transform: "rotate(-90," + (xBase - 5) + "," + ((y1 + y2) / 2) + ")", "text-anchor": "middle"
-            });
-            t.textContent = lblTxt;
-            dom.viewport.appendChild(t);
+            if (y2 - y1 >= 34) {
+              const tx = dieX + inset + barT + 9;
+              const ty = (y1 + y2) / 2;
+              const t = svgEl("text", {
+                class: "bank-strip-lbl pad-label-detail", x: tx, y: ty,
+                transform: "rotate(90," + tx + "," + ty + ")", "text-anchor": "middle"
+              });
+              t.textContent = lblTxt;
+              dom.viewport.appendChild(t);
+            }
           }
         }
       };
-      drawBankBrackets(sides.N, "N");
-      drawBankBrackets(sides.E, "E");
-      drawBankBrackets(sides.S, "S");
-      drawBankBrackets(sides.W, "W");
+      drawInnerBankStrips(sides.N, "N");
+      drawInnerBankStrips(sides.E, "E");
+      drawInnerBankStrips(sides.S, "S");
+      drawInnerBankStrips(sides.W, "W");
     }
 
     // Diff pair outward arcs anchored at pad outer edge midpoints
@@ -889,7 +937,6 @@
     const plotH = 620;
     const padM = 70;
 
-    // Grid & frame
     dom.viewport.appendChild(svgEl("rect", { class: "die-rect", x: padM, y: padM, width: plotW, height: plotH }));
     for (let i = 1; i < 4; i += 1) {
       const gx = padM + (plotW * i) / 4;
@@ -907,13 +954,12 @@
         ? padM + plotH / 2
         : padM + plotH - 30 - ((p.bump_coord[1] - minY) / (maxY - minY)) * (plotH - 60);
       const col = padColor(p);
-      const fo = HIGH_OPACITY_KINDS.has(p.pad_kind) ? 0.65 : 0.34;
       const g = svgEl("g", { class: "pad-node", "data-pad": p.pad_name });
       if (matchedSet && !matchedSet.has(p.pad_name)) g.classList.add("dimmed");
       if (state.selectedPad === p.pad_name) g.classList.add("selected");
       g.appendChild(svgEl("circle", {
-        class: "pad-shape", cx: cx, cy: cy, r: r, fill: col, "fill-opacity": fo,
-        stroke: col, "stroke-width": 1.6
+        class: "pad-shape", cx: cx, cy: cy, r: r, fill: col, "fill-opacity": 0.86,
+        stroke: "var(--stage-bg)", "stroke-width": 1.2
       }));
       const lbl = svgEl("text", { class: "pad-label pad-label-detail", x: cx + r + 3, y: cy + 3, "font-size": 8 });
       lbl.textContent = p.pad_name;
@@ -933,7 +979,6 @@
       }));
     }
 
-    // Aux / NC strip
     clearNode(dom.auxStrip);
     if (aux.length) {
       dom.auxStrip.classList.remove("hidden");
@@ -1019,7 +1064,7 @@
     const td = el("td");
     const pill = el("span", "cell-badge");
     pill.style.background = hexToRgba(color, 0.16);
-    pill.style.borderColor = hexToRgba(color, 0.45);
+    pill.style.borderColor = hexToRgba(color, 0.42);
     const dot = el("span", "badge-dot");
     dot.style.background = color;
     pill.appendChild(dot);
@@ -1053,7 +1098,7 @@
     }
   }
 
-  // ---- Right Detail Drawer ----
+  // ---- Frameless Datasheet Drawer ----
   function addKv(grid, k, v) {
     grid.appendChild(el("div", "kv-k", k));
     grid.appendChild(el("div", "kv-v", v === null || v === undefined || v === "" ? "-" : String(v)));
@@ -1061,15 +1106,13 @@
 
   function statusLampClass(key, val) {
     const s = String(val === null || val === undefined ? "-" : val);
-    if (key === "ANA_EN") return s === "1" ? "st-ana" : "st-dim";
-    if (key === "IN_ISO") return s === "1" ? "st-warn" : "st-dim";
+    if (key === "ANA") return s === "1" ? "st-ana" : "st-dim";
+    if (key === "ISO") return s === "1" ? "st-warn" : "st-dim";
     if (key === "HOLD") return (s !== "NONE" && s !== "-") ? "st-warn" : "st-dim";
     if (key === "IE") return s === "1" ? "st-on" : "st-dim";
     if (key === "OE") return (s === "1" || s === "DYN" || s === "1(0)" || s === "1(1)") ? "st-on" : "st-dim";
-    if (key === "SMT") return s === "1" ? "st-on" : "st-dim";
     if (key === "OD") return (s !== "NONE" && s !== "-") ? "st-on" : "st-dim";
-    if (s === "0" || s === "NONE" || s === "-") return "st-dim";
-    return "";
+    return "st-dim";
   }
 
   function buildPadSummaryText(p) {
@@ -1100,12 +1143,12 @@
     dom.drawerBall.textContent = p.ball_no || (p.is_nc ? "NC" : p.pad_kind.slice(0, 3));
     dom.drawerBall.style.borderColor = col;
     dom.drawerTitle.textContent = p.pad_name;
-    dom.drawerSub.textContent = p.pad_kind + " | " + p.io_bank + " (" + p.io_voltage + ") | " + (p.power_domain || "-");
+    dom.drawerSub.textContent = p.pad_kind + " \u00b7 " + p.io_bank + " (" + p.io_voltage + ") \u00b7 " + (p.power_domain || "-");
     clearNode(dom.drawerBody);
 
-    // Card 1: Physical & Cell
-    const c1 = el("div", "card");
-    c1.appendChild(el("div", "card-title", "1. Physical & Cell"));
+    // Section: PHYSICAL
+    const s1 = el("section", "drawer-section");
+    s1.appendChild(el("div", "section-title", "PHYSICAL"));
     const g1 = el("div", "kv-grid");
     addKv(g1, "Side / Row / Order", p.side + " / " + (p.ring_row || "-") + " / #" + p.ring_order);
     if (p.bump_coord) addKv(g1, "Bump Coord", p.bump_coord[0] + ", " + p.bump_coord[1]);
@@ -1119,30 +1162,50 @@
     if (p.diff_pair) tags.push("Diff:" + p.diff_pair);
     if (p.analog_sig) tags.push("Analog:" + p.analog_sig);
     if (tags.length) addKv(g1, "Flags", tags.join(" | "));
-    c1.appendChild(g1);
-    dom.drawerBody.appendChild(c1);
+    s1.appendChild(g1);
+    dom.drawerBody.appendChild(s1);
 
-    // Card 2: Effective Mode State with 4-tier semantic status lamps
+    // Section: ACTIVE STATE (Flag Strip + Compact 2-Row Attrs)
     const st = padState(p);
-    const c2 = el("div", "card");
-    const t2 = el("div", "card-title", "2. Active Mode State");
+    const s2 = el("section", "drawer-section");
+    const t2 = el("div", "section-title", "ACTIVE STATE");
     t2.appendChild(el("span", "pill pill-accent", st.badge || state.mode));
-    c2.appendChild(t2);
-    const sg = el("div", "state-grid");
+    s2.appendChild(t2);
+
+    const flags = el("div", "flag-strip");
     for (const [k, v] of [
-      ["IE", st.ie], ["OE", st.oe], ["PULL", st.pull], ["DS", st.ds || "-"],
-      ["SMT", st.smt], ["SR", st.sr || "-"], ["ANA_EN", st.ana_en], ["OD", st.od || "NONE"],
-      ["IN_ISO", st.in_iso], ["HOLD", st.hold || "NONE"], ["ROLE", st.role || "-"],
-      ["FUNC", st.active_func !== null && st.active_func !== undefined ? "F" + st.active_func : "-"]
+      ["IE", st.ie],
+      ["OE", st.oe],
+      ["ANA", st.ana_en],
+      ["ISO", st.in_iso],
+      ["HOLD", st.hold || "NONE"],
+      ["OD", st.od || "NONE"]
     ]) {
       const lamp = statusLampClass(k, v);
-      const box = el("div", "st-box" + (lamp ? " " + lamp : ""));
-      box.appendChild(el("div", "st-k", k));
-      box.appendChild(el("div", "st-v", v));
-      sg.appendChild(box);
+      const fp = el("span", "flag-pill " + lamp);
+      fp.appendChild(el("span", "flag-dot"));
+      fp.appendChild(document.createTextNode(k + "=" + (v === null || v === undefined ? "-" : v)));
+      flags.appendChild(fp);
     }
-    c2.appendChild(sg);
-    if (st.note) c2.appendChild(el("div", "idx-sub", st.note));
+    s2.appendChild(flags);
+
+    const attrs = el("div", "attr-strip");
+    for (const [k, v] of [
+      ["PULL", st.pull || "NONE"],
+      ["DS", st.ds || "-"],
+      ["SMT", st.smt],
+      ["SR", st.sr || "-"],
+      ["ROLE", st.role || "-"],
+      ["FUNC", st.active_func !== null && st.active_func !== undefined ? "F" + st.active_func : "-"]
+    ]) {
+      const item = el("div", "attr-item");
+      item.appendChild(el("span", "attr-k", k));
+      item.appendChild(el("span", "attr-v", v));
+      attrs.appendChild(item);
+    }
+    s2.appendChild(attrs);
+
+    if (st.note) s2.appendChild(el("div", "idx-sub", st.note));
     const pills = el("div", "mode-pills");
     for (const m of (DATA.modes || [])) {
       const b = el("button", "mode-pill" + (m.id === state.mode ? " active" : ""), m.id);
@@ -1159,13 +1222,13 @@
       });
       pills.appendChild(b);
     }
-    c2.appendChild(pills);
-    dom.drawerBody.appendChild(c2);
+    s2.appendChild(pills);
+    dom.drawerBody.appendChild(s2);
 
-    // Card 3: Power & Low-Power Chain
+    // Section: POWER & AON
     const bank = BANK_BY_NAME.get(p.io_bank);
-    const c3 = el("div", "card");
-    c3.appendChild(el("div", "card-title", "3. Power & Low-Power Chain"));
+    const s3 = el("section", "drawer-section");
+    s3.appendChild(el("div", "section-title", "POWER & AON"));
     const g3 = el("div", "kv-grid");
     if (bank) {
       addKv(g3, "IO Rails", bank.io_vdd + " / " + bank.io_vss + " (" + bank.nominal_voltage + ")");
@@ -1179,12 +1242,14 @@
       addKv(g3, "AON Stage", (p.aon.needs_aon_stage ? "pinmux_ret_aon" : "none") + " (" + retKind + ")");
       addKv(g3, "Save / ISO", (p.aon.save_port || "-") + " / " + (p.aon.iso_signal || "-"));
     }
-    c3.appendChild(g3);
-    dom.drawerBody.appendChild(c3);
+    s3.appendChild(g3);
+    dom.drawerBody.appendChild(s3);
 
-    // Card 4: Func0-7 Mux Table
-    const c4 = el("div", "card");
-    c4.appendChild(el("div", "card-title", "4. Functions (" + (p.is_passthrough ? "Passthrough" : (p.has_mux ? "Muxed" : "None")) + ")"));
+    // Section: FUNCTIONS
+    const s4 = el("section", "drawer-section");
+    const t4 = el("div", "section-title", "FUNCTIONS");
+    t4.appendChild(el("span", "pill pill-muted", p.is_passthrough ? "Passthrough" : (p.has_mux ? "Muxed" : "None")));
+    s4.appendChild(t4);
     if ((p.funcs || []).length) {
       const tbl = el("table", "mini-table");
       const thead = el("thead");
@@ -1219,16 +1284,18 @@
         tb.appendChild(tr);
       }
       tbl.appendChild(tb);
-      c4.appendChild(tbl);
+      s4.appendChild(tbl);
     } else {
-      c4.appendChild(el("div", "idx-sub", "No digital functional mappings."));
+      s4.appendChild(el("div", "idx-sub", "No digital functional mappings."));
     }
-    dom.drawerBody.appendChild(c4);
+    dom.drawerBody.appendChild(s4);
 
-    // Card 5: Merged-Block Dynamic-Width WARL CSR Diagram
-    const c5 = el("div", "card");
+    // Section: CSR REGISTER
+    const s5 = el("section", "drawer-section");
     const csr = p.csr || { has_csr: false, fields: [], reg_width: 32 };
-    c5.appendChild(el("div", "card-title", "5. CSR Layout " + (csr.has_csr ? "(" + csr.group + " @ " + csr.offset_hex + ")" : "(No CSR)")));
+    const t5 = el("div", "section-title", "CSR REGISTER");
+    t5.appendChild(el("span", "pill pill-muted", csr.has_csr ? (csr.group + " @ " + csr.offset_hex) : "None"));
+    s5.appendChild(t5);
     if (csr.has_csr) {
       const regW = csr.reg_width || 32;
       const bitMap = new Array(regW).fill(null);
@@ -1245,16 +1312,20 @@
       });
 
       const diag = el("div", "csr-diagram");
-      const rowRanges = regW > 32 ? [[regW - 1, 32], [31, 0]] : [[regW - 1, 0]];
+      const rowRanges = [];
+      const rowStep = regW > 16 ? 16 : regW;
+      for (let hi = regW - 1; hi >= 0; hi -= rowStep) {
+        rowRanges.push([hi, Math.max(0, hi - rowStep + 1)]);
+      }
       for (const [hi, lo] of rowRanges) {
         const span = hi - lo + 1;
+        const wrap = el("div", "csr-row-wrap");
         const scale = el("div", "csr-scale");
         scale.style.gridTemplateColumns = "repeat(" + span + ", 1fr)";
         for (let b = hi; b >= lo; b -= 1) {
-          const showTick = (b === hi || b === lo || b % 8 === 0);
-          scale.appendChild(el("div", "csr-scale-tick", showTick ? String(b) : ""));
+          scale.appendChild(el("div", "csr-scale-tick", String(b)));
         }
-        diag.appendChild(scale);
+        wrap.appendChild(scale);
 
         const blocks = el("div", "csr-blocks");
         blocks.style.gridTemplateColumns = "repeat(" + span + ", 1fr)";
@@ -1274,19 +1345,25 @@
           blk.style.gridColumn = "span " + len;
           if (info && info.active) {
             blk.style.background = info.color;
-            const abbr = CSR_SHORT_NAMES[info.field.name] || info.field.name.slice(0, 4);
-            blk.textContent = len >= 2 ? abbr : abbr.slice(0, 2);
+            const pair = CSR_SHORT_NAMES[info.field.name] || [info.field.name.slice(0, 4), ""];
+            if (len === 1 && pair[1]) {
+              blk.appendChild(el("span", "", pair[0]));
+              blk.appendChild(el("span", "csr-block-sub", pair[1]));
+            } else {
+              blk.textContent = pair[1] ? (pair[0] + "_" + pair[1]) : pair[0];
+            }
             blk.title = info.field.name + "[" + info.field.eff_msb + ":" + info.field.lsb + "] = " + info.field.reset_hex;
           } else {
-            blk.textContent = len >= 3 ? (segKey === "PRUNED" ? "RO/0" : "RSVD") : (len >= 2 ? "RO" : "");
+            blk.textContent = len >= 2 ? (segKey === "PRUNED" ? "RO/0" : "RSVD") : "0";
             blk.title = (segKey === "PRUNED" ? "Pruned (RO/0)" : "Reserved") + " [" + b + ":" + endB + "]";
           }
           blocks.appendChild(blk);
           b = endB - 1;
         }
-        diag.appendChild(blocks);
+        wrap.appendChild(blocks);
+        diag.appendChild(wrap);
       }
-      c5.appendChild(diag);
+      s5.appendChild(diag);
 
       const tbl = el("table", "mini-table");
       const thead = el("thead");
@@ -1304,15 +1381,15 @@
         tb.appendChild(tr);
       }
       tbl.appendChild(tb);
-      c5.appendChild(tbl);
+      s5.appendChild(tbl);
     } else {
-      c5.appendChild(el("div", "idx-sub", "No CSR register allocated for this pad."));
+      s5.appendChild(el("div", "idx-sub", "No CSR register allocated for this pad."));
     }
-    dom.drawerBody.appendChild(c5);
+    dom.drawerBody.appendChild(s5);
 
-    // Card 6: DFT Mode Roles
-    const c6 = el("div", "card");
-    c6.appendChild(el("div", "card-title", "6. DFT Mode Roles"));
+    // Section: DFT ROLES
+    const s6 = el("section", "drawer-section");
+    s6.appendChild(el("div", "section-title", "DFT ROLES"));
     if ((p.dft_rows || []).length) {
       const tbl = el("table", "mini-table");
       const thead = el("thead");
@@ -1330,11 +1407,11 @@
         tb.appendChild(tr);
       }
       tbl.appendChild(tb);
-      c6.appendChild(tbl);
+      s6.appendChild(tbl);
     } else {
-      c6.appendChild(el("div", "idx-sub", "No DFT mode entries."));
+      s6.appendChild(el("div", "idx-sub", "No DFT mode entries."));
     }
-    dom.drawerBody.appendChild(c6);
+    dom.drawerBody.appendChild(s6);
   }
 
   function selectPad(padName) {
@@ -1344,7 +1421,9 @@
 
   function refreshAll(resetNeeded) {
     const matched = getMatchedSet();
+    const filteredCount = matched ? matched.size : PADS.length;
     dom.searchCount.textContent = matched ? (matched.size + "/" + PADS.length) : "";
+    if (dom.badgeTableCnt) dom.badgeTableCnt.textContent = String(filteredCount);
     renderSidebar();
     renderLegend();
     if (state.view === "phys") {
@@ -1419,37 +1498,35 @@
 
     const th = isLight
       ? {
-          bg: "#ffffff", dieOuterFill: "#f1f5f9", dieOuterStroke: "#cbd5e1",
-          dieFill: "#ffffff", dieStroke: "#94a3b8", dieTitle: "#0f172a", dieSub: "#475569",
-          padLbl: "#1e293b", ballLbl: "#0f172a", finger: "#64748b", guide: "#94a3b8",
-          bracket: "#475569", accent: "#0284c7", accentSoft: "rgba(2,132,199,0.12)", accentText: "#0369a1",
-          footerBg: "#f8fafc", footerBorder: "#cbd5e1", gridLine: "#e2e8f0"
+          bg: "#ffffff", dieOuterFill: "#f4f6f9", dieOuterStroke: "#cbd5e1",
+          dieFill: "#ffffff", dieStroke: "#94a3b8", dieTitle: "rgba(15,23,42,0.38)", dieSub: "#475569",
+          padLbl: "#1e293b", ballLbl: "#ffffff", finger: "#64748b", guide: "#94a3b8",
+          accent: "#0284c7", border: "#dde3ec", footerBg: "#f8fafc", footerBorder: "#cbd5e1", gridLine: "#e2e8f0"
         }
       : {
-          bg: "#070b12", dieOuterFill: "#131a26", dieOuterStroke: "#334561",
-          dieFill: "#111b2c", dieStroke: "#465b7a", dieTitle: "#f1f5f9", dieSub: "#94a3b8",
-          padLbl: "#dbe6f5", ballLbl: "#e2e8f0", finger: "#64748b", guide: "#475569",
-          bracket: "#94a3b8", accent: "#38bdf8", accentSoft: "rgba(56,189,248,0.14)", accentText: "#7dd3fc",
-          footerBg: "#131a26", footerBorder: "#253247", gridLine: "#1b2638"
+          bg: "#090b0f", dieOuterFill: "#14171e", dieOuterStroke: "#2a3140",
+          dieFill: "#12151c", dieStroke: "#343d4f", dieTitle: "rgba(230,235,242,0.42)", dieSub: "#848f9f",
+          padLbl: "#d0d8e4", ballLbl: "#090b0f", finger: "#848f9f", guide: "#475569",
+          accent: "#38bdf8", border: "#242a36", footerBg: "#14171e", footerBorder: "#242a36", gridLine: "#1a1f2a"
         };
 
     const style = document.createElementNS(SVG_NS, "style");
     style.textContent =
-      ":root{--accent:" + th.accent + ";--accent-soft:" + th.accentSoft + ";--accent-text:" + th.accentText + ";--grid-line:" + th.gridLine + ";}" +
+      ":root{--stage-bg:" + th.bg + ";--accent:" + th.accent + ";--border:" + th.border + ";--grid-line:" + th.gridLine + ";}" +
       "svg{background:" + th.bg + ";}" +
-      ".die-outer{fill:" + th.dieOuterFill + ";stroke:" + th.dieOuterStroke + ";stroke-width:1.4px;rx:10px;}" +
-      ".die-rect{fill:" + th.dieFill + ";stroke:" + th.dieStroke + ";stroke-width:1.8px;rx:6px;}" +
-      ".die-title{font-family:monospace;fill:" + th.dieTitle + ";font-weight:700;text-anchor:middle;}" +
-      ".die-sub{font-family:monospace;fill:" + th.dieSub + ";text-anchor:middle;}" +
-      ".die-crosshair{stroke:" + th.dieStroke + ";stroke-width:1px;opacity:0.55;}" +
-      ".pin1-mark{fill:" + th.accent + ";}" +
-      ".bond-finger{stroke:" + th.finger + ";stroke-width:1px;opacity:0.45;}" +
+      ".die-outer{fill:" + th.dieOuterFill + ";stroke:" + th.dieOuterStroke + ";stroke-width:1.2px;rx:8px;}" +
+      ".die-rect{fill:" + th.dieFill + ";stroke:" + th.dieStroke + ";stroke-width:1.6px;rx:5px;}" +
+      ".die-title{font-family:monospace;fill:" + th.dieTitle + ";font-weight:700;text-anchor:middle;letter-spacing:0.06em;}" +
+      ".die-sub,.die-mode-bar{font-family:monospace;fill:" + th.dieSub + ";text-anchor:middle;}" +
+      ".die-crosshair{stroke:" + th.dieStroke + ";stroke-width:1px;opacity:0.45;}" +
+      ".pin1-ring{fill:none;stroke:" + th.dieStroke + ";stroke-width:1.3px;}" +
+      ".pin1-dot{fill:" + th.accent + ";}" +
+      ".bond-finger{stroke:" + th.finger + ";stroke-width:1px;opacity:0.36;}" +
       ".stagger-guide{fill:none;stroke:" + th.guide + ";stroke-width:1px;stroke-dasharray:4 4;opacity:0.35;}" +
-      ".bank-bracket{fill:none;stroke:" + th.bracket + ";stroke-width:1.2px;}" +
-      ".bank-bracket-lbl{font-family:monospace;fill:" + th.dieSub + ";font-size:9px;}" +
+      ".bank-strip-lbl{font-family:monospace;fill:" + th.dieSub + ";font-size:8.5px;}" +
       ".pad-label{font-family:monospace;fill:" + th.padLbl + ";}" +
-      ".pad-ball-label{font-family:monospace;fill:" + th.ballLbl + ";font-weight:600;}" +
-      ".pad-node.dimmed{opacity:0.15;}" +
+      ".pad-ball-label{font-family:monospace;fill:" + th.ballLbl + ";font-weight:700;}" +
+      ".pad-node.dimmed{opacity:0.14;}" +
       ".diff-arc{fill:none;stroke:" + th.accent + ";stroke-width:1.8px;}" +
       ".diff-arc.warn{stroke:#f59e0b;stroke-dasharray:4 2;}" +
       ".inmux-line{fill:none;stroke:#ec4899;stroke-width:1.6px;stroke-dasharray:4 3;}";
@@ -1464,7 +1541,8 @@
     const activeModeObj = (DATA.modes || []).find((m) => m.id === state.mode);
     const meta = DATA.meta || {};
     const hdrTxt = svgEl("text", {
-      x: b.x + 16, y: fy + 20, "font-family": "monospace", "font-size": 11, "font-weight": "700", fill: th.dieTitle
+      x: b.x + 16, y: fy + 20, "font-family": "monospace", "font-size": 11, "font-weight": "700",
+      fill: isLight ? "#0f172a" : "#e6ebf2"
     });
     hdrTxt.textContent =
       (meta.chip_name || "pinmux") + " \u00b7 Mode: " + (activeModeObj ? activeModeObj.label : state.mode) +
@@ -1472,7 +1550,7 @@
     footer.appendChild(hdrTxt);
 
     let lx = b.x + 16;
-    const ly = fy + 40;
+    const ly = fy + 41;
     for (const [k, info] of entries) {
       const label = k + " (" + info.count + ")";
       const itemW = label.length * 6.2 + 24;
@@ -1513,11 +1591,17 @@
   dom.btnViewTable.addEventListener("click", () => {
     state.view = "table"; dom.btnViewTable.classList.add("active"); dom.btnViewPhys.classList.remove("active"); refreshAll(false);
   });
-  dom.btnCw.addEventListener("click", () => { state.cw = !state.cw; dom.btnCw.textContent = state.cw ? "CW" : "CCW"; refreshAll(false); });
+  dom.btnCw.addEventListener("click", () => {
+    state.cw = !state.cw;
+    dom.btnCw.textContent = state.cw ? "🔃 CW" : "🔄 CCW";
+    refreshAll(false);
+  });
+  dom.btnZoomIn.addEventListener("click", () => zoomByCenter(1.25));
+  dom.btnZoomOut.addEventListener("click", () => zoomByCenter(0.8));
   dom.btnTheme.addEventListener("click", () => {
     state.theme = state.theme === "dark" ? "light" : "dark";
     document.documentElement.dataset.theme = state.theme;
-    dom.btnTheme.textContent = state.theme === "dark" ? "Light" : "Dark";
+    dom.btnTheme.textContent = state.theme === "dark" ? "🌙 Dark" : "☀️ Light";
     refreshAll(false);
   });
   dom.btnReset.addEventListener("click", () => resetView());
@@ -1533,20 +1617,10 @@
     if (!state.selectedPad || !PAD_BY_NAME.has(state.selectedPad)) return;
     const text = buildPadSummaryText(PAD_BY_NAME.get(state.selectedPad));
     const showDone = () => {
-      dom.btnCopyPad.textContent = "Copied";
-      setTimeout(() => { dom.btnCopyPad.textContent = "Copy"; }, 1200);
+      dom.btnCopyPad.textContent = "✅ Copied";
+      setTimeout(() => { dom.btnCopyPad.textContent = "📋 Copy"; }, 1200);
     };
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(showDone, () => {
-        const ta = document.createElement("textarea");
-        ta.value = text;
-        document.body.appendChild(ta);
-        ta.select();
-        try { document.execCommand("copy"); } catch (_e) { /* ignore */ }
-        document.body.removeChild(ta);
-        showDone();
-      });
-    } else {
+    const fallbackCopy = () => {
       const ta = document.createElement("textarea");
       ta.value = text;
       document.body.appendChild(ta);
@@ -1554,6 +1628,11 @@
       try { document.execCommand("copy"); } catch (_e) { /* ignore */ }
       document.body.removeChild(ta);
       showDone();
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(showDone, fallbackCopy);
+    } else {
+      fallbackCopy();
     }
   });
 
