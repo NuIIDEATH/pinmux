@@ -531,9 +531,9 @@ def _assert_cross_tool_symbol_closure(out: Path, ir: Any | None = None) -> None:
             dft_ports.update(pset)
 
     # SDC pin closure & DFT case_analysis boolean check
-    pin_re = re.compile(r"\[get_pins\s+-quiet\s+\$\{PINMUX_HIER_PREFIX\}\*/([A-Za-z_][A-Za-z0-9_]*)(?:\\\[.*?\\\])?\]")
+    pin_re = re.compile(r"\[get_pins\s+-quiet\s+\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)(?:\\\[.*?\\\])?\]")
     case_re = re.compile(
-        r"set_case_analysis\s+([01])\s+\[get_pins\s+-quiet\s+\$\{PINMUX_HIER_PREFIX\}\*/([A-Za-z_][A-Za-z0-9_]*)\]"
+        r"set_case_analysis\s+([01])\s+\[get_pins\s+-quiet\s+\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)\]"
     )
     dft_modes_sorted = ir.get_dft_modes_sorted() if ir is not None else []
     dft_modes_by_name = {m.mode_name.lower(): m for m in dft_modes_sorted}

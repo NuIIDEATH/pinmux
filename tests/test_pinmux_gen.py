@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import csv
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import openpyxl
+import pytest
 import yaml
 from click.testing import CliRunner
 from systemrdl import RDLCompiler
@@ -131,10 +135,12 @@ def test_full_asic_gen_and_rdl_compile(tmp_path: Path) -> None:
     assert "inout  wire        usb0_dp" not in padring_text
     assert "ANA_DIRECT PAD_USB0_DP" in padring_text
 
-    # Check manifest v1.2 schema
+    # Check manifest v1.3 schema
     manifest = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
-    assert manifest["schema_version"] == "1.2"
+    assert manifest["schema_version"] == "1.3"
     assert manifest["meta"]["target"] == "asic"
+    assert manifest["artifacts"]["sdc"]["hier_prefix_var"] == "PINMUX_HIER_PREFIX"
+    assert manifest["artifacts"]["sdc"]["padring_inst_var"] == "PINMUX_PADRING_INST"
     assert manifest["artifacts"]["verify"]["safety_assertions"] == "verify/pinmux_safety_assertions.sv"
     assert manifest["artifacts"]["verify"]["smoke_tb"] == "verify/tb_pinmux_smoke.sv"
     assert manifest["artifacts"]["html"]["viewer"] == "html/pinmux_viewer.html"
@@ -390,3 +396,152 @@ def test_pkg_diff_pass_and_failures(tmp_path: Path) -> None:
     assert "Analog_Sig changed" in msgs
     assert "IO_Bank swapped" in msgs
     assert "split across sides" in msgs
+
+
+def test_soc_sdc_manifest_contract_and_empty_scenarios(tmp_path: Path) -> None:
+    """Verify manifest v1.3 scenario_selections parity with SDC and empty-scenario handling."""
+    spec = _make_demo_spec(tmp_path)
+    out = tmp_path / "out_contract"
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "sdc,manifest"],
+    )
+    assert res.exit_code == 0, res.output
+
+    manifest = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest["schema_version"] == "1.3"
+    assert manifest["artifacts"]["sdc"]["hier_prefix_var"] == "PINMUX_HIER_PREFIX"
+    assert manifest["artifacts"]["sdc"]["padring_inst_var"] == "PINMUX_PADRING_INST"
+
+    sc_sel = manifest["scenario_selections"]["func_qspi_boot"]
+    assert sc_sel["pads"]["PAD_QSPI_CLK"] == {
+        "signal": "QSPI0_CLK",
+        "func_idx": 0,
+        "dir": "O",
+        "is_clock": True,
+        "owner_ip": "qspi0",
+    }
+    assert sc_sel["pads"]["PAD_UART0_RX"] == {
+        "signal": "UART0_RX",
+        "func_idx": 1,
+        "dir": "I",
+        "is_clock": False,
+        "owner_ip": "uart0",
+    }
+    assert sc_sel["in_muxes"] == {"UART0_RX": "PAD_UART0_RX"}
+
+    # Cross-check scenario_selections bit values against emitted SDC set_case_analysis
+    sdc_txt = (out / "sdc" / "pinmux_case_func_qspi_boot.sdc").read_text(encoding="utf-8")
+    bit_re = re.compile(
+        r"set_case_analysis\s+([01])\s+\[get_pins\s+-quiet\s+\$\{_pmx_hp\}\*/([a-z0-9_]+)\\\[(\d+)\\\]\]"
+    )
+    bits_by_port: dict[str, dict[int, int]] = {}
+    for m in bit_re.finditer(sdc_txt):
+        bits_by_port.setdefault(m.group(2), {})[int(m.group(3))] = int(m.group(1))
+    for pname, psel in sc_sel["pads"].items():
+        port = f"cfg_{pname.lower()}_func_sel"
+        if port in bits_by_port:
+            val = sum((bval << bidx) for bidx, bval in bits_by_port[port].items())
+            assert val == psel["func_idx"], f"SDC func_sel mismatch for {pname}: {val} != {psel['func_idx']}"
+
+    # Empty scenarios spec -> scenario_selections == {}
+    spec_no_sc = _make_demo_spec(tmp_path, "no_scen.xlsx")
+    wb = openpyxl.load_workbook(spec_no_sc)
+    ws = wb["06_TimingModes"]
+    if ws.max_row > 1:
+        ws.delete_rows(2, ws.max_row - 1)
+    wb.save(spec_no_sc)
+    wb.close()
+
+    out_empty = tmp_path / "out_no_scen"
+    res2 = runner.invoke(
+        main,
+        [
+            "gen",
+            "--spec",
+            str(spec_no_sc),
+            "--tech",
+            str(ASIC_TECH),
+            "--out",
+            str(out_empty),
+            "--targets",
+            "sdc,manifest",
+        ],
+    )
+    assert res2.exit_code == 0, res2.output
+    manifest2 = yaml.safe_load((out_empty / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
+    assert manifest2["scenario_selections"] == {}
+
+
+@pytest.mark.skipif(shutil.which("tclsh") is None, reason="tclsh not installed")
+def test_sdc_side_effect_free_tcl_session(tmp_path: Path) -> None:
+    """Sourcing SDC files must not mutate PINMUX_HIER_PREFIX or leak _pmx_hp/_pmx_padring."""
+    spec = _make_demo_spec(tmp_path)
+    out = tmp_path / "out_tcl"
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "sdc"],
+    )
+    assert res.exit_code == 0, res.output
+
+    case_sdc = out / "sdc" / "pinmux_case_func_qspi_boot.sdc"
+    exc_sdc = out / "sdc" / "pinmux_exceptions.sdc"
+
+    driver = tmp_path / "check_sdc.tcl"
+    driver.write_text(
+        f"""
+set captured_pins {{}}
+proc get_pins {{args}} {{
+  global captured_pins
+  set pat [lindex $args end]
+  lappend captured_pins $pat
+  return [list $pat]
+}}
+proc set_case_analysis {{val pins}} {{}}
+proc set_false_path {{args}} {{}}
+
+set PINMUX_HIER_PREFIX "u_pmx"
+source "{case_sdc}"
+if {{$PINMUX_HIER_PREFIX ne "u_pmx"}} {{
+  puts "MUTATED_PREFIX_AFTER_CASE: $PINMUX_HIER_PREFIX"
+  exit 1
+}}
+if {{[info exists _pmx_hp] || [info exists _pmx_padring]}} {{
+  puts "LEAKED_LOCAL_AFTER_CASE"
+  exit 1
+}}
+
+source "{exc_sdc}"
+if {{$PINMUX_HIER_PREFIX ne "u_pmx"}} {{
+  puts "MUTATED_PREFIX_AFTER_EXC: $PINMUX_HIER_PREFIX"
+  exit 1
+}}
+if {{[info exists _pmx_hp] || [info exists _pmx_padring]}} {{
+  puts "LEAKED_LOCAL_AFTER_EXC"
+  exit 1
+}}
+
+if {{[llength $captured_pins] == 0}} {{
+  puts "NO_PINS_CAPTURED"
+  exit 1
+}}
+foreach p $captured_pins {{
+  if {{![string match "u_pmx/*" $p]}} {{
+    puts "BAD_PIN_PREFIX: $p"
+    exit 1
+  }}
+}}
+
+puts "TCL_OK [llength $captured_pins]"
+""",
+        encoding="utf-8",
+    )
+    proc = subprocess.run(["tclsh", str(driver)], capture_output=True, text=True)
+    assert proc.returncode == 0, f"tclsh check failed:\n{proc.stdout}\n{proc.stderr}"
+    assert "TCL_OK" in proc.stdout
+
+    # Verify commented loopback break template uses ${_pmx_hp}${_pmx_padring}/u_pad_...
+    exc_txt = exc_sdc.read_text(encoding="utf-8")
+    assert "# set_false_path -through [get_pins -quiet ${_pmx_hp}${_pmx_padring}/u_pad_uart0_tx/" in exc_txt

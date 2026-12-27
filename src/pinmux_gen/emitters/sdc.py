@@ -22,7 +22,8 @@ def emit_sdc(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> dict[s
         lines = [_sdc_preamble(ir, case.title).rstrip()]
         lines.extend(case.warnings)
         for pin_pat, val in case.assignments:
-            lines.append(f"set_case_analysis {val} [get_pins -quiet ${{PINMUX_HIER_PREFIX}}{pin_pat}]")
+            lines.append(f"set_case_analysis {val} [get_pins -quiet ${{_pmx_hp}}{pin_pat}]")
+        lines.append("unset -nocomplain _pmx_hp _pmx_padring")
         write_text_file(out_root / case.filename, "\n".join(lines) + "\n")
         if case.key == "func_base":
             artifacts["func_base"] = case.filename
@@ -42,15 +43,11 @@ def emit_sdc(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> dict[s
 def _sdc_preamble(ir: PinmuxIR, title: str) -> str:
     hdr = make_header(ir.spec_sha256, style="hash", extra_lines=[title])
     return f"""{hdr.rstrip()}
-if {{![info exists PINMUX_HIER_PREFIX]}} {{
-  set PINMUX_HIER_PREFIX ""
+set _pmx_hp ""
+if {{[info exists PINMUX_HIER_PREFIX] && $PINMUX_HIER_PREFIX ne ""}} {{
+  set _pmx_hp "[string trimright $PINMUX_HIER_PREFIX /]/"
 }}
-if {{$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]}} {{
-  append PINMUX_HIER_PREFIX "/"
-}}
-if {{![info exists PINMUX_PADRING_INST]}} {{
-  set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}"
-}}
+set _pmx_padring [expr {{[info exists PINMUX_PADRING_INST] && $PINMUX_PADRING_INST ne "" ? $PINMUX_PADRING_INST : "{ir.global_cfg.padring_inst}"}}]
 """
 
 
@@ -69,7 +66,7 @@ def _emit_exceptions(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
         for fl, width in rp.warl_fields:
             port = pat.format(reg_lower=p.reg_lower, field_lower=fl)
             suf = "" if width == 1 else "\\[*\\]"
-            lines.append(f"set_false_path -through [get_pins -quiet ${{PINMUX_HIER_PREFIX}}*/{port}{suf}]")
+            lines.append(f"set_false_path -through [get_pins -quiet ${{_pmx_hp}}*/{port}{suf}]")
 
     for im in sorted(ir.in_muxes.values(), key=lambda x: x.signal_name):
         if im.multi_src_mode == "REG_SEL":
@@ -77,15 +74,13 @@ def _emit_exceptions(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
             port = pat.format(reg_lower=im.reg_name.lower(), field_lower=fld)
             w = ceil_log2(len(im.sources))
             suf = "" if w == 1 else "\\[*\\]"
-            lines.append(f"set_false_path -through [get_pins -quiet ${{PINMUX_HIER_PREFIX}}*/{port}{suf}]")
+            lines.append(f"set_false_path -through [get_pins -quiet ${{_pmx_hp}}*/{port}{suf}]")
 
     lines.append("")
     lines.append("# Strap bypass static paths")
     for p in ir.pads:
         if p.strap_sig:
-            lines.append(
-                f"set_false_path -through [get_pins -quiet ${{PINMUX_HIER_PREFIX}}*/strap_{to_sv_ident(p.strap_sig)}]"
-            )
+            lines.append(f"set_false_path -through [get_pins -quiet ${{_pmx_hp}}*/strap_{to_sv_ident(p.strap_sig)}]")
 
     lines.append("")
     lines.append("# Time hold_ctrl and pmu_save_* as latch enables. Define PMU setup/hold windows at top level.")
@@ -98,7 +93,8 @@ def _emit_exceptions(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
         if cd and cd.port_name("i") and cd.port_name("c"):
             rp = design.pad_by_name[p.pad_name]
             lines.append(
-                f"# set_false_path -through [get_pins -quiet ${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{rp.padring_inst_rel}/{cd.port_name('i')}] "
-                f"-through [get_pins -quiet ${{PINMUX_HIER_PREFIX}}${{PINMUX_PADRING_INST}}/{rp.padring_inst_rel}/{cd.port_name('c')}]"
+                f"# set_false_path -through [get_pins -quiet ${{_pmx_hp}}${{_pmx_padring}}/{rp.padring_inst_rel}/{cd.port_name('i')}] "
+                f"-through [get_pins -quiet ${{_pmx_hp}}${{_pmx_padring}}/{rp.padring_inst_rel}/{cd.port_name('c')}]"
             )
+    lines.append("unset -nocomplain _pmx_hp _pmx_padring")
     return "\n".join(lines) + "\n"

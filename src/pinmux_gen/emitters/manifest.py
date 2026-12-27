@@ -131,7 +131,11 @@ def emit_manifest(
         artifacts["csr_rdl"] = {grp: f"csr/{rpath.name}" for grp, rpath in sorted(csr_rdl_files.items())}
 
     if "sdc" in targets and sdc_artifacts:
-        artifacts["sdc"] = {"hier_prefix_var": "PINMUX_HIER_PREFIX", **sdc_artifacts}
+        artifacts["sdc"] = {
+            "hier_prefix_var": "PINMUX_HIER_PREFIX",
+            "padring_inst_var": "PINMUX_PADRING_INST",
+            **sdc_artifacts,
+        }
 
     if "upf" in targets and upf_file is not None:
         artifacts["upf"] = {"fragment": _rel(upf_file), "version": ir.global_cfg.upf_version}
@@ -272,8 +276,25 @@ def emit_manifest(
             provenance_artifacts[_rel(f)] = sha256_file(f)
     provenance_artifacts = dict(sorted(provenance_artifacts.items()))
 
+    scenario_selections: dict[str, Any] = {
+        sc_name: {
+            "pads": {
+                pname: {
+                    "signal": psel.signal,
+                    "func_idx": psel.func_idx,
+                    "dir": psel.dir,
+                    "is_clock": psel.is_clock,
+                    "owner_ip": psel.owner_ip,
+                }
+                for pname, psel in sc_sel.pads.items()
+            },
+            "in_muxes": dict(sc_sel.in_muxes),
+        }
+        for sc_name, sc_sel in design.scenario_selections.items()
+    }
+
     data: dict[str, Any] = {
-        "schema_version": "1.2",
+        "schema_version": "1.3",
         "meta": meta,
         "provenance": {
             "inputs": ir.input_hashes,
@@ -285,6 +306,7 @@ def emit_manifest(
         "clock_pins": [cp.model_dump() for cp in ir.clock_pins],
         "signal_to_pads": signal_to_pads,
         "analog_connections": analog_connections,
+        "scenario_selections": scenario_selections,
         "artifacts": artifacts,
     }
 

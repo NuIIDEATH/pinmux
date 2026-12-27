@@ -101,6 +101,27 @@ class ResolvedSdcCase(BaseModel):
     warnings: tuple[str, ...] = ()
 
 
+class ResolvedScenarioPadSelection(BaseModel):
+    """Single pad selection in a timing scenario."""
+
+    model_config = ConfigDict(frozen=True)
+
+    signal: str
+    func_idx: int
+    dir: str
+    is_clock: bool
+    owner_ip: str
+
+
+class ResolvedScenarioSelection(BaseModel):
+    """Pre-solved pad and IN_MUX selections for a single timing scenario."""
+
+    model_config = ConfigDict(frozen=True)
+
+    pads: dict[str, ResolvedScenarioPadSelection] = Field(default_factory=dict)
+    in_muxes: dict[str, str] = Field(default_factory=dict)
+
+
 class SymbolTable(BaseModel):
     """Cross-module artifact paths and global DFT enable identifiers."""
 
@@ -127,6 +148,7 @@ class ElaboratedDesign(BaseModel):
     aon_supply_nets: tuple[str, str]
     active_padring_sides: tuple[str, ...]
     sdc_cases: tuple[ResolvedSdcCase, ...]
+    scenario_selections: dict[str, ResolvedScenarioSelection] = Field(default_factory=dict)
     symbols: SymbolTable
 
 
@@ -291,8 +313,9 @@ def _elaborate_sdc_cases(
     pad_by_name: dict[str, ResolvedPadControl],
     all_idents: list[str],
     registry: ArtifactRegistry,
-) -> tuple[ResolvedSdcCase, ...]:
+) -> tuple[tuple[ResolvedSdcCase, ...], dict[str, ResolvedScenarioSelection]]:
     cases: list[ResolvedSdcCase] = []
+    scenario_selections: dict[str, ResolvedScenarioSelection] = {}
     inact = solve_case(ir, None)
 
     # 1. Functional base
@@ -335,6 +358,23 @@ def _elaborate_sdc_cases(
         emitted_fs_pads: set[str] = set()
         emitted_ana_pads: set[str] = set()
         emitted_inmux: set[str] = set()
+        sc_pads: dict[str, ResolvedScenarioPadSelection] = {}
+        sc_in_muxes: dict[str, str] = {}
+
+        def _record_pad_sel(
+            p_obj: Pad,
+            f_idx_val: int,
+            target_pads: dict[str, ResolvedScenarioPadSelection],
+        ) -> None:
+            sig_n = p_obj.funcs.get(f_idx_val, "")
+            attr = ir.signal_attrs.get(sig_n)
+            target_pads[p_obj.pad_name] = ResolvedScenarioPadSelection(
+                signal=sig_n,
+                func_idx=f_idx_val,
+                dir=attr.dir if attr else "",
+                is_clock=bool(attr.is_clock) if attr else False,
+                owner_ip=attr.owner_ip if attr else "",
+            )
 
         def _append_pad_fs_and_ana(
             p_obj: Pad,
@@ -368,10 +408,13 @@ def _elaborate_sdc_cases(
                 if e.lock_func.isdigit()
                 else next((idx for idx, name in pad.funcs.items() if name == e.lock_func), 0)
             )
+            _record_pad_sel(pad, f_idx, sc_pads)
             _append_pad_fs_and_ana(pad, f_idx, assigns, emitted_fs_pads, emitted_ana_pads)
             if e.lock_inmux_pad:
                 sig_name = e.lock_func if not e.lock_func.isdigit() else pad.funcs.get(int(e.lock_func), "")
                 im = ir.in_muxes.get(sig_name)
+                if im:
+                    sc_in_muxes[sig_name] = e.lock_inmux_pad
                 if im and im.multi_src_mode == "REG_SEL":
                     src = next((s for s in im.sources if s.pad_name == e.lock_inmux_pad), None)
                     sel_idx = src.sel_idx if src is not None else 0
@@ -388,7 +431,16 @@ def _elaborate_sdc_cases(
                     if src is not None and src.pad_name not in explicit_pads:
                         src_pad = ir.get_pad(src.pad_name)
                         if src_pad is not None:
+                            _record_pad_sel(src_pad, src.func_idx, sc_pads)
                             _append_pad_fs_and_ana(src_pad, src.func_idx, assigns, emitted_fs_pads, emitted_ana_pads)
+
+        sc_sel = ResolvedScenarioSelection(
+            pads=dict(sorted(sc_pads.items())),
+            in_muxes=dict(sorted(sc_in_muxes.items())),
+        )
+        object.__setattr__(sc_sel, "pads", MappingProxyType(sc_sel.pads))
+        object.__setattr__(sc_sel, "in_muxes", MappingProxyType(sc_sel.in_muxes))
+        scenario_selections[sc_name] = sc_sel
 
         cases.append(
             ResolvedSdcCase(
@@ -399,7 +451,7 @@ def _elaborate_sdc_cases(
             )
         )
 
-    return tuple(cases)
+    return tuple(cases), scenario_selections
 
 
 def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
@@ -549,7 +601,7 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
     registry.register("pnr:preserve_snps", "pnr/pinmux_preserve_snps.tcl")
     registry.register("pnr:preserve_cdns", "pnr/pinmux_preserve_cdns.tcl")
 
-    sdc_cases = _elaborate_sdc_cases(ir, pad_by_name, all_en_idents, registry)
+    sdc_cases, scenario_selections = _elaborate_sdc_cases(ir, pad_by_name, all_en_idents, registry)
     registry.register("sdc:exceptions", "sdc/pinmux_exceptions.sdc")
 
     registry.register("upf:fragment", "upf/pinmux_upf_fragment.upf")
@@ -584,10 +636,12 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
         aon_supply_nets=aon_supply_nets,
         active_padring_sides=active_sides,
         sdc_cases=sdc_cases,
+        scenario_selections=scenario_selections,
         symbols=symbols,
     )
     design._snapshot = ir.model_copy(deep=True)
     object.__setattr__(design, "pad_by_name", MappingProxyType(design.pad_by_name))
+    object.__setattr__(design, "scenario_selections", MappingProxyType(design.scenario_selections))
     return design
 
 
