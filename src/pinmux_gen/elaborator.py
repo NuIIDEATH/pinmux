@@ -646,6 +646,7 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
     registry.register("verify:safety_assertions", "verify/pinmux_safety_assertions.sv")
     registry.register("verify:smoke_tb", "verify/tb_pinmux_smoke.sv")
     registry.register("verify:jg_conn", "verify/jg_conn.tcl")
+    registry.register("verify:jg_conn_map", "verify/jg_conn_map.csv")
     registry.register("verify:jg_fpv", "verify/jg_fpv.tcl")
     registry.register("verify:jg_superlint", "verify/jg_superlint.tcl")
 
@@ -653,6 +654,14 @@ def elaborate_design(ir: PinmuxIR) -> ElaboratedDesign:
     registry.register("pkg_pcb:pcb_symbol", "pkg_pcb/pcb_symbol_pins.csv")
     registry.register("pkg_pcb:ibis", "pkg_pcb/ibis_map.csv")
     registry.register("pkg_pcb:hw_guide", "pkg_pcb/hw_pinout_guide.xlsx")
+
+    for d in ir.domains:
+        registry.register(f"wrappers:domain:{d.name}", f"wrappers/pinmux_domain_{d.name.lower()}_wrap.sv")
+    registry.register("wrappers:ref_top", "wrappers/pinmux_ref_top.sv")
+
+    chip_slug = to_sv_ident(ir.global_cfg.chip_name)
+    registry.register("sw:c_header", f"sw/{chip_slug}_pinmux.h")
+    registry.register("sw:dtsi", f"sw/{chip_slug}_pinctrl.dtsi")
 
     registry.register("html:viewer", "html/pinmux_viewer.html")
 

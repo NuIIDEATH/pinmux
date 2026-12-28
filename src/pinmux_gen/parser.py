@@ -679,6 +679,7 @@ def parse_spec(
             power_domain=power_domain,
             csr_group=csr_group,
             io_voltage=_cell_str(rec.get("IO_Voltage")),
+            ext_max_voltage=_cell_str(rec.get("Ext_Max_Voltage")),
             cell_type=cell_type_val,
             reg_offset=reg_offset,
             reg_offset_manual=reg_offset_manual,

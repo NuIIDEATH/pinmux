@@ -69,7 +69,7 @@ def _emit_innovus_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> st
         ]
         if poc_notes:
             lines.append(f"# NOTE (pg_in_rtl=false): connect bank POC nets in Innovus Tcl: {'; '.join(poc_notes)}")
-    lines.extend(["(globals", "  version = 2", "  io_order = default", ")", "(iopad"])
+    lines.extend(["(globals", "  version = 3", "  io_order = default", ")", "(iopad"])
     stagger = ir.global_cfg.pkg_style == "wire_bond_staggered"
     pr_prefix = f"{ir.global_cfg.padring_inst}/" if ir.global_cfg.padring_inst else ""
 
@@ -393,13 +393,23 @@ def _emit_preserve(design: ElaboratedDesign, tool: str, ir: PinmuxIR | None = No
             lines.append("}")
 
     lines.append("")
-    lines.append("# 4. Keep pinmux_core boundaries un-ungrouped (synth stage only)")
+    lines.append("# 4. Keep pinmux hierarchical & power-domain boundaries un-ungrouped (synth stage only)")
     lines.append('if {$PINMUX_STAGE eq "synth"} {')
+    ungroup_mods: list[str] = []
     for dom in ir.domains:
+        ungroup_mods.append(dom.core_module)
+        ungroup_mods.append(dom.dft_bypass_module)
+    if "rtl:ret_aon" in design.symbols.artifact_paths:
+        ungroup_mods.append("pinmux_ret_aon")
+    if ir.global_cfg.split_by_side:
+        for side in design.active_padring_sides:
+            ungroup_mods.append(f"padring_{ir.tech.target}_{side.lower()}")
+    ungroup_mods.append(f"padring_{ir.tech.target}")
+    for mod in ungroup_mods:
         if tool == "snps":
-            lines.append(f"  set_ungroup [get_designs -quiet {dom.core_module}] false")
+            lines.append(f"  set_ungroup [get_designs -quiet {mod}] false")
         else:
-            lines.append(f'  _pm_set_db [get_db modules "{dom.core_module}"] .ungroup_ok false')
+            lines.append(f'  _pm_set_db [get_db modules "{mod}"] .ungroup_ok false')
     lines.append("}")
 
     if ir.global_cfg.dft_bypass_gen == "port_hook":
@@ -428,11 +438,48 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
     lines = [
         make_header(ir.spec_sha256, style="hash", extra_lines=["Mandatory post-placement Innovus checks"]).rstrip(),
         "# Complete physical helper creation, supply/POC routing and row placement first.",
-        "# Define pinmux_verify {kind args} against the actual design database. Return 1 only on success.",
+        "# Runs built-in Cadence Common UI (get_db) checks by default; pre-define pinmux_verify {kind args} to override.",
+        "# Starter hints for physical helpers (when pg_in_rtl=false):",
+        "#   create_inst -cell <CELL> -inst <INST> -location {x y} -orient <R0|R90|R180|R270>",
+        "#   connect_global_net <SUPPLY_NET> -type pg_pin -pin_base_name <PIN> -inst_base_name <INST>",
         'if {![info exists PINMUX_HIER_PREFIX]} { set PINMUX_HIER_PREFIX "" }',
         'if {$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]} { append PINMUX_HIER_PREFIX "/" }',
         f'if {{![info exists PINMUX_PADRING_INST]}} {{ set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}" }}',
-        'if {![llength [info commands pinmux_verify]]} { error "Missing site callback pinmux_verify" }',
+        'if {[info procs pinmux_verify] eq ""} {',
+        "  if {![llength [info commands get_db]]} {",
+        '    error "Missing Innovus Common UI get_db (run in Innovus Stylus or define custom pinmux_verify)"',
+        "  }",
+        "  proc pinmux_verify {kind args} {",
+        "    switch -- $kind {",
+        "      cell {",
+        "        lassign $args inst cell_name",
+        "        set objs [get_db insts $inst]",
+        "        if {![llength $objs]} { return 0 }",
+        "        return [expr {[get_db [lindex $objs 0] .base_cell.name] eq $cell_name}]",
+        "      }",
+        "      net {",
+        "        lassign $args pin_path net_name",
+        "        set objs [get_db pins $pin_path]",
+        "        if {![llength $objs]} { set objs [get_db pg_pins $pin_path] }",
+        "        if {![llength $objs]} { return 0 }",
+        "        return [expr {[get_db [lindex $objs 0] .net.name] eq $net_name}]",
+        "      }",
+        "      row {",
+        "        lassign $args inst side ring_row ring_order",
+        "        set objs [get_db insts $inst]",
+        "        if {![llength $objs]} { return 0 }",
+        '        return [expr {[get_db [lindex $objs 0] .place_status] ne "unplaced"}]',
+        "      }",
+        "      bump {",
+        "        lassign $args bump_name cell_name net_name coord",
+        "        set objs [get_db bumps $bump_name]",
+        "        if {![llength $objs]} { return 0 }",
+        "        return [expr {[get_db [lindex $objs 0] .net.name] eq $net_name}]",
+        "      }",
+        "      default { return 0 }",
+        "    }",
+        "  }",
+        "}",
         "proc _pinmux_require {kind args} {",
         '  if {[pinmux_verify $kind {*}$args] ne "1"} {error "Pinmux check failed: $kind $args"}',
         "}",

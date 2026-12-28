@@ -985,6 +985,21 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                 f"IO_Voltage '{p.io_voltage}' not supported by Cell_Type '{p.cell_type}' ({cell_def.voltages})",
             )
 
+        if p.ext_max_voltage and p.ext_max_voltage != p.io_voltage:
+            tol_ok = (
+                "ANY" in cell_def.voltages
+                or p.ext_max_voltage in cell_def.voltages
+                or f"{p.ext_max_voltage}_TOL" in cell_def.voltages
+            )
+            if not (cell_def.fail_safe and tol_ok):
+                res.add_error(
+                    "E_EXT_VOLTAGE_UNSAFE",
+                    _pad_loc(p),
+                    f"Ext_Max_Voltage '{p.ext_max_voltage}' exceeds IO_Voltage '{p.io_voltage}', "
+                    f"requiring fail_safe=true and voltage tolerance in Cell_Type '{p.cell_type}' "
+                    f"(fail_safe={cell_def.fail_safe}, voltages={cell_def.voltages})",
+                )
+
         if cell_def.has_port_path("ports.ds") and cell_def.port_width("ds") > ds_field_w:
             res.add_error(
                 "E_DS_WIDTH_OVERFLOW",
@@ -2002,6 +2017,27 @@ def _check_warnings(ir: PinmuxIR, res: LintResult) -> None:
                 _pad_loc(p),
                 f"Pad '{p.pad_name}' ({p.cell_type}) supports DS but Rst_DS is empty (defaults to 0)",
             )
+
+    # W_OD_NON_FAILSAFE: switchable-domain pad mapping Is_OD=Y onto fail_safe=false cell
+    if ir.tech.target == "asic":
+        for p in ir.pads:
+            if (
+                not p.is_signal_pad
+                or p.is_dual_pad_secondary
+                or not p.power_domain
+                or p.power_domain.upper() in aon_set
+            ):
+                continue
+            has_od = any(ir.signal_attrs[s].is_od for _, s in p.active_func_entries if s in ir.signal_attrs)
+            if not has_od:
+                continue
+            cd = ir.tech.io_cells.get(p.cell_type)
+            if cd and not cd.fail_safe:
+                res.add_warning(
+                    "W_OD_NON_FAILSAFE",
+                    _pad_loc(p),
+                    f"Switchable-domain pad '{p.pad_name}' maps open-drain signal on non-fail-safe cell '{p.cell_type}' (external pull-up back-powering risk)",
+                )
 
     # W_AON_SWITCHABLE_BANK: AON signal pad placed in non-AON core supply bank when an AON bank exists
     if any("AON" in b.core_supply_net.upper() for b in ir.io_banks.values()):

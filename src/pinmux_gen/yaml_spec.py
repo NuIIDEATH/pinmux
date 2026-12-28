@@ -63,6 +63,7 @@ _GLOBAL_DEFAULTS: list[tuple[str, Any, str]] = [
     ),
 ]
 _GLOBAL_DESC = {k: desc for k, _, desc in _GLOBAL_DEFAULTS}
+_GLOBAL_ALIASES = {"dft_bypass_mode": "dft_bypass_gen"}
 _GLOBAL_BOOL_KEYS = frozenset({"split_by_domain", "split_by_side", "pg_in_rtl"})
 
 _ZEBRA_FILL = PatternFill(start_color="F7FAFC", end_color="F7FAFC", fill_type="solid")
@@ -192,7 +193,7 @@ def load_yaml_sheet_tables(
     g_merged: dict[str, Any] = {k: v for k, v, _ in _GLOBAL_DEFAULTS}
     seen_global: set[str] = set()
     for k, v in g_raw.items():
-        nk = _norm_key(k)
+        nk = _GLOBAL_ALIASES.get(_norm_key(k), _norm_key(k))
         if nk not in _GLOBAL_DESC:
             raise ValueError(f"Unknown key '{k}' in global")
         if nk in seen_global:
@@ -327,9 +328,11 @@ def load_yaml_sheet_tables(
     pin_col_map["name"] = "Pad_Name"
     pin_col_map["iso_ctrl"] = "Iso_Ctrl"
     pin_col_map["pad_role"] = "Pad_Role"
+    pin_col_map["ext_max_voltage"] = "Ext_Max_Voltage"
 
     has_iso_ctrl = False
     has_pad_role = False
+    has_ext_max_voltage = False
     pkg_ball_cols: list[str] = []
     pkg_ball_lower_to_col: dict[str, str] = {}
     max_func_seen = 7
@@ -446,11 +449,16 @@ def load_yaml_sheet_tables(
             has_iso_ctrl = True
         if _str_or_empty(rec.get("Pad_Role")):
             has_pad_role = True
+        if _str_or_empty(rec.get("Ext_Max_Voltage")):
+            has_ext_max_voltage = True
 
         pad_rows.append((row_num, rec))
 
     func_count = max(max_func_num, max_func_seen + 1)
     pin_headers = list(base_pin_cols)
+    if has_ext_max_voltage:
+        volt_idx = pin_headers.index("IO_Voltage") + 1
+        pin_headers.insert(volt_idx, "Ext_Max_Voltage")
     if has_iso_ctrl:
         hold_idx = pin_headers.index("Hold_Ctrl") + 1
         pin_headers.insert(hold_idx, "Iso_Ctrl")
@@ -802,6 +810,7 @@ def excel_to_yaml(
         "Power_Domain",
         "CSR_Group",
         "IO_Voltage",
+        "Ext_Max_Voltage",
         "Cell_Type",
         "Reg_Offset",
         "Rst_Func",

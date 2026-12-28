@@ -103,6 +103,8 @@ def render_rtl(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, str]:
 def _emit_pkg(ir: PinmuxIR) -> str:
     hdr = make_header(ir.spec_sha256, style="slash", extra_lines=["Package: pinmux_pkg"])
     return f"""{hdr}
+`timescale 1ns/1ps
+
 package pinmux_pkg;
 
   typedef enum logic [1:0] {{
@@ -580,6 +582,8 @@ def _emit_core(design: ElaboratedDesign, dom: DomainInfo, ir: PinmuxIR | None = 
 
     hdr = make_header(ir.spec_sha256, style="slash", extra_lines=[f"Domain: {dom.name} (zero tech dependency)"])
     return f"""{hdr}
+`timescale 1ns/1ps
+
 module {dom.core_module} (
 {chr(10).join(ports)}
 );
@@ -600,7 +604,16 @@ def _append_ie_oe_ovr(
     raw_oe: str,
     unused_inputs: list[str],
 ) -> None:
-    if "ie_ovr_en" in warl_names and "ie_ovr_val" in warl_names:
+    is_mode_entry = any(dm.dft_role == "MODE_ENTRY" for dm in pad.dft_mappings)
+    if is_mode_entry:
+        if "ie_ovr_en" in warl_names:
+            unused_inputs.append(_cfg_port_name(ir, pl, "ie_ovr_en"))
+        if "ie_ovr_val" in warl_names:
+            unused_inputs.append(_cfg_port_name(ir, pl, "ie_ovr_val"))
+        body.append(f"  assign {pl}_core_ie = 1'b1;")
+        if raw_ie not in ("1'b0", "1'b1"):
+            unused_inputs.append(raw_ie)
+    elif "ie_ovr_en" in warl_names and "ie_ovr_val" in warl_names:
         en_p = _cfg_port_name(ir, pl, "ie_ovr_en")
         val_p = _cfg_port_name(ir, pl, "ie_ovr_val")
         body.append(f"  assign {pl}_core_ie = {en_p} ? {val_p} : ({raw_ie});")
@@ -818,6 +831,8 @@ def _emit_dft_bypass(design: ElaboratedDesign, dom: DomainInfo, ir: PinmuxIR | N
     )
     pragma = '(* dont_touch = "true" *) ' if is_port_hook else ""
     return f"""{hdr}
+`timescale 1ns/1ps
+
 {pragma}module {dom.dft_bypass_module} (
 {chr(10).join(ports)}
 );
@@ -1052,10 +1067,12 @@ def _emit_ret_aon(design: ElaboratedDesign, ir: PinmuxIR) -> str:
             if rp.save_port:
                 body.extend(
                     [
+                        "  /* verilator lint_off COMBDLY */",
                         "  always_latch begin",
-                        f"    if (!rst_n) {pl}_out_hold_en = 1'b0;",
-                        f"    else if (!{rp.save_port}) {pl}_out_hold_en = {pl}_in_hold_en;",
+                        f"    if (!rst_n) {pl}_out_hold_en <= 1'b0;",
+                        f"    else if (!{rp.save_port}) {pl}_out_hold_en <= {pl}_in_hold_en;",
                         "  end",
+                        "  /* verilator lint_on COMBDLY */",
                     ]
                 )
             else:
@@ -1085,14 +1102,18 @@ def _emit_ret_aon(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         reset = "{" + ", ".join(por.get(key, "1'b0") for key in fields) + "}"
         body.extend(
             [
+                "  /* verilator lint_off COMBDLY */",
                 "  always_latch begin",
-                f"    if (!rst_n) {{{outputs}}} = {reset};",
-                f"    else if (!({block})) {{{outputs}}} = {{{inputs}}};",
+                f"    if (!rst_n) {{{outputs}}} <= {reset};",
+                f"    else if (!({block})) {{{outputs}}} <= {{{inputs}}};",
                 "  end",
+                "  /* verilator lint_on COMBDLY */",
             ]
         )
     _strip_last_comma(ports)
     return f"""{hdr}
+`timescale 1ns/1ps
+
 module pinmux_ret_aon (
 {chr(10).join(ports)}
 );
@@ -1451,6 +1472,8 @@ def _emit_padring_flat(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> 
     ports, body = _emit_padring_body(design, ir.pads, side_filter=None, ir=ir)
     mod_name = f"padring_{ir.tech.target}"
     return f"""{hdr}
+`timescale 1ns/1ps
+
 module {mod_name} (
 {chr(10).join(ports)}
 );
@@ -1468,6 +1491,8 @@ def _emit_padring_side(design: ElaboratedDesign, side: str, ir: PinmuxIR | None 
     ports, body = _emit_padring_body(design, side_pads, side_filter=side, ir=ir)
     mod_name = f"padring_{ir.tech.target}_{side.lower()}"
     return f"""{hdr}
+`timescale 1ns/1ps
+
 module {mod_name} (
 {chr(10).join(ports)}
 );
@@ -1510,6 +1535,8 @@ def _emit_padring_top_split(design: ElaboratedDesign, sides: list[str], ir: Pinm
         body.append("")
     mod_name = f"padring_{ir.tech.target}"
     return f"""{hdr}
+`timescale 1ns/1ps
+
 module {mod_name} (
 {chr(10).join(all_ports)}
 );

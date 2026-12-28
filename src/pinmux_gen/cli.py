@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import zipfile
@@ -22,13 +23,16 @@ from .emitters.pkg_pcb import emit_pkg_pcb
 from .emitters.pnr import emit_pnr
 from .emitters.rtl import emit_rtl
 from .emitters.sdc import emit_sdc
+from .emitters.sw import emit_sw
 from .emitters.upf import emit_upf
 from .emitters.verify import emit_verify
+from .emitters.wrappers import emit_wrappers
 from .linter import lint_ir
 from .parser import parse_spec, write_snapshot
 from .pkg_diff import diff_package
 from .publication import TARGETS as ALL_TARGETS
 from .publication import publish
+from .spec_diff import diff_specs
 from .template_gen import generate_excel_template
 from .yaml_spec import excel_to_yaml, yaml_to_excel
 
@@ -134,7 +138,9 @@ def cmd_lint(
 )
 @click.option("--out", "out_dir", type=click.Path(path_type=Path), required=True, help="Output directory")
 @click.option(
-    "--targets", default="all", help="Comma-separated targets: rtl,csr,pnr,sdc,upf,verify,pkg_pcb,html,manifest,all"
+    "--targets",
+    default="all",
+    help="Comma-separated targets: rtl,csr,pnr,sdc,upf,verify,pkg_pcb,wrappers,sw,html,manifest,all",
 )
 @click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
 @click.option("--run-csr", is_flag=True, help="Invoke external csr_gen tool after emitting SystemRDL")
@@ -213,6 +219,8 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
     verify_artifacts: dict[str, Any] = {}
     pkg_pcb_files: list[Path] = []
     html_file: Path | None = None
+    wrappers_artifacts: dict[str, Any] = {}
+    sw_artifacts: dict[str, str] = {}
 
     if "rtl" in active_targets:
         rtl_files = emit_rtl(design, out_dir)
@@ -236,6 +244,10 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
         pkg_pcb_files = emit_pkg_pcb(design, out_dir)
     if "html" in active_targets:
         html_file = emit_html(design, out_dir)
+    if "wrappers" in active_targets:
+        wrappers_artifacts = emit_wrappers(design, out_dir)
+    if "sw" in active_targets:
+        sw_artifacts = emit_sw(design, out_dir)
     if "manifest" in active_targets:
         emit_manifest(
             design,
@@ -249,6 +261,8 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
             verify_artifacts=verify_artifacts,
             pkg_pcb_files=pkg_pcb_files,
             html_file=html_file,
+            wrappers_artifacts=wrappers_artifacts,
+            sw_artifacts=sw_artifacts,
         )
 
     return sorted(csr_rdl_files)
@@ -317,6 +331,61 @@ def cmd_excel2yaml(spec: Path, out_path: Path, force: bool) -> None:
         click.echo(f"ERROR: {exc}", err=True)
         sys.exit(1)
     click.echo(f"Generated YAML spec: {created}")
+
+
+@main.command("diff-spec")
+@click.option(
+    "--old", "old_spec", type=click.Path(exists=True, path_type=Path), required=True, help="Old spec (.xlsx/.yaml)"
+)
+@click.option(
+    "--new", "new_spec", type=click.Path(exists=True, path_type=Path), required=True, help="New spec (.xlsx/.yaml)"
+)
+@click.option("--tech", type=click.Path(exists=True, path_type=Path), required=True, help="Path to pad_tech_*.yaml")
+@click.option("--csr-tech", type=click.Path(exists=True, path_type=Path), default=None, help="Optional CSR tech YAML")
+@click.option(
+    "--reg-layout", type=click.Path(exists=True, path_type=Path), default=None, help="Optional reg_layout.yaml"
+)
+@click.option("--pkg", default=None, help="Optional package bond-out variant")
+@click.option(
+    "--format",
+    "fmt",
+    type=click.Choice(["text", "markdown", "json"], case_sensitive=False),
+    default="text",
+    help="Output report format",
+)
+@click.option("--fail-on-abi-break", is_flag=True, help="Exit with code 1 if any ABI-breaking change is detected")
+def cmd_diff_spec(
+    old_spec: Path,
+    new_spec: Path,
+    tech: Path,
+    csr_tech: Path | None,
+    reg_layout: Path | None,
+    pkg: str | None,
+    fmt: str,
+    fail_on_abi_break: bool,
+) -> None:
+    """Compare two pinmux specs and categorize ABI-breaking, RTL, and physical/LP changes."""
+    try:
+        res = diff_specs(
+            old_spec,
+            new_spec,
+            tech,
+            reg_layout_path=reg_layout,
+            csr_tech_path=csr_tech,
+            pkg_variant=pkg,
+        )
+    except _CLI_INPUT_ERRORS as exc:
+        click.echo(f"ERROR: {exc}", err=True)
+        sys.exit(1)
+    fmt_l = fmt.lower()
+    if fmt_l == "json":
+        click.echo(json.dumps(res.to_dict(), indent=2))
+    elif fmt_l == "markdown":
+        click.echo(res.format_markdown())
+    else:
+        click.echo(res.format_text())
+    if fail_on_abi_break and res.has_abi_break:
+        sys.exit(1)
 
 
 if __name__ == "__main__":

@@ -108,7 +108,7 @@ pinmux_gen gen \
 
 > Optional flags:
 > - `--reg-layout config/reg_layout.yaml`: Custom register field layout (defaults to the built-in 11-field layout when omitted).
-> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,html,manifest`: Select specific output targets.
+> - `--targets rtl,csr,pnr,sdc,upf,verify,pkg_pcb,wrappers,sw,html,manifest`: Select specific output targets (`wrappers` emits `pinmux_domain_<domain>_wrap.sv` and `pinmux_ref_top.sv`; `sw` emits C99 `<chip>_pinmux.h` and `<chip>_pinctrl.dtsi`).
 > - `--pkg <name>`: Select a multi-package bond-out variant (reads `Ball_No_<name>` in `01_PinList`, e.g., `--pkg QFN64` or `--pkg BGA144`, while keeping RTL/CSR identical).
 > - `--run-csr`: Invoke an external CSR generator (resolved via `reg_layout.yaml` -> `CSR_GEN_PATH` env var -> `csr_gen` on `PATH` -> `python3 -m csr_gen`).
 
@@ -156,6 +156,19 @@ pinmux_gen gen \
   --out out/asic \
   --targets all \
   --strict
+```
+
+### 8. Spec Diff & ECO/ABI Impact Analyzer (`diff-spec`)
+
+Compare any two Excel or YAML specs to categorize **ABI-breaking** (CSR offset/WARL/enum), **RTL interface**, and **Physical / Low-Power / Package** changes:
+
+```bash
+pinmux_gen diff-spec \
+  --old v1/pinmux_spec.xlsx \
+  --new v2/pinmux_spec.yaml \
+  --tech config/pad_tech_asic.yaml \
+  --format markdown \
+  --fail-on-abi-break
 ```
 
 ---

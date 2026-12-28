@@ -743,7 +743,7 @@ def _populate_examples(
             "MAIN",
             "MAIN_NS",
             "1.8V",
-            "GPIO_1V8_BI",
+            "I2C_1V8_FS",
             "",
             "I2C1_SDA",
             "PU",

@@ -332,7 +332,7 @@ def build_320pin_soc_spec(path: Path) -> Path:
             "BANK_MAIN_1V8",
             "PD_MAIN",
             "MAIN_NS",
-            "GPIO_1V8_BI",
+            "I2C_1V8_FS",
             ball=_next_ball(),
             sleep="HIGHZ",
             hold="main_pad_hold",

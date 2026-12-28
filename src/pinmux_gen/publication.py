@@ -10,7 +10,7 @@ from .utils import sha256_file
 
 INVENTORY = ".pinmux-files.json"
 SNAPSHOT = "pinmux_spec.snapshot.yaml"
-TARGETS = ("rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "manifest", "html")
+TARGETS = ("rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "manifest", "html", "wrappers", "sw")
 
 
 def source_digest() -> str:

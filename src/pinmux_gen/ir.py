@@ -356,6 +356,7 @@ class Pad(BaseModel):
     power_domain: str = ""
     csr_group: str = ""
     io_voltage: str = ""
+    ext_max_voltage: str = ""
     cell_type: str = ""
     reg_offset: int | None = None
     reg_offset_manual: bool = False
@@ -479,6 +480,10 @@ class ClockPinInfo(BaseModel):
 
 def check_field_warl(field: RegFieldDef, pad: Pad, tech: TechConfig) -> bool:
     """Single-source-of-truth WARL field eligibility check."""
+    if field.name.upper() in ("IE_OVR_EN", "IE_OVR_VAL") and any(
+        dm.dft_role == "MODE_ENTRY" for dm in pad.dft_mappings
+    ):
+        return False
     req = field.warl_require.strip()
     if not req:
         return True

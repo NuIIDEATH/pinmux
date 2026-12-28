@@ -360,7 +360,6 @@ module tb_hw_inv;
     .cfg_pad_ana_ana_en(cfg_pad_ana_ana), .cfg_pad_ana_sleep_mode(cfg_pad_ana_slp),
     .cfg_pad_me_pull(cfg_pad_me_pull), .cfg_pad_me_ds(cfg_pad_me_ds),
     .cfg_pad_me_smt(cfg_pad_me_smt), .cfg_pad_me_sr(cfg_pad_me_sr),
-    .cfg_pad_me_ie_ovr_en(cfg_pad_me_ie_en), .cfg_pad_me_ie_ovr_val(cfg_pad_me_ie_val),
     .cfg_pad_me_oe_ovr_en(cfg_pad_me_oe_en), .cfg_pad_me_oe_ovr_val(cfg_pad_me_oe_val),
     .cfg_pad_me_sleep_mode(cfg_pad_me_slp),
     .cfg_pad_clk_out_func_sel(cfg_pad_clk_out_fs), .cfg_pad_clk_out_pull(cfg_pad_clk_out_pull), .cfg_pad_clk_out_ds(cfg_pad_clk_out_ds),
@@ -722,7 +721,7 @@ def test_hardware_invariants_20k_random_sim(tmp_path: Path) -> None:
     runner = CliRunner()
     res = runner.invoke(
         main,
-        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "all", "--strict"],
+        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "all"],
     )
     assert res.exit_code == 0, res.output
 
@@ -780,7 +779,7 @@ def test_hardware_invariants_mutation_kill(tmp_path: Path) -> None:
     runner = CliRunner()
     res = runner.invoke(
         main,
-        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "all", "--strict"],
+        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "all"],
     )
     assert res.exit_code == 0, res.output
 

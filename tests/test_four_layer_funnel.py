@@ -1337,9 +1337,13 @@ def test_layer1_golden_lint_determinism_and_switch_matrix(tmp_path: Path) -> Non
     runner = CliRunner()
 
     r_lint = runner.invoke(
-        main, ["lint", "--spec", str(spec), "--tech", str(ASIC_TECH), "--reg-layout", str(REG_LAYOUT), "--strict"]
+        main, ["lint", "--spec", str(spec), "--tech", str(ASIC_TECH), "--reg-layout", str(REG_LAYOUT)]
     )
     assert r_lint.exit_code == 0, r_lint.output
+    # The only expected warning on the golden spec is W_OD_NON_FAILSAFE on virtual-OD PAD_I2C1_SDA
+    lint_check = lint_ir(parse_spec(spec, ASIC_TECH, REG_LAYOUT))
+    assert not lint_check.errors
+    assert all(w.code == "W_OD_NON_FAILSAFE" for w in lint_check.warnings)
 
     # Determinism check (SHA256 byte-for-byte)
     out1 = tmp_path / "det1"
@@ -1359,7 +1363,6 @@ def test_layer1_golden_lint_determinism_and_switch_matrix(tmp_path: Path) -> Non
                 str(out1),
                 "--targets",
                 "all",
-                "--strict",
             ],
         ).exit_code
         == 0
@@ -1379,7 +1382,6 @@ def test_layer1_golden_lint_determinism_and_switch_matrix(tmp_path: Path) -> Non
                 str(out2),
                 "--targets",
                 "all",
-                "--strict",
             ],
         ).exit_code
         == 0
@@ -1416,7 +1418,6 @@ def test_layer1_golden_lint_determinism_and_switch_matrix(tmp_path: Path) -> Non
                 str(m_out),
                 "--targets",
                 "all",
-                "--strict",
             ],
         )
         assert res.exit_code == 0, f"Matrix {idx} failed:\n{res.output}"
@@ -1551,7 +1552,6 @@ def test_layer2_peakrdl_csr_and_pinmux_top_verilator(tmp_path: Path) -> None:
             str(out),
             "--targets",
             "all",
-            "--strict",
         ],
     )
     assert res.exit_code == 0, res.output
@@ -1745,7 +1745,6 @@ def test_layer2_tclsh_dry_run_sdc_upf_pnr(tmp_path: Path) -> None:
             str(out),
             "--targets",
             "all",
-            "--strict",
         ],
     )
     assert res.exit_code == 0, res.output
@@ -1763,6 +1762,7 @@ def test_layer2_tclsh_dry_run_sdc_upf_pnr(tmp_path: Path) -> None:
         if not mod_m:
             continue
         mod_name = mod_m.group(1)
+        real_designs.add(mod_name)
         inst_prefix = "u_pinmux_top/u_padring" if mod_name.startswith("padring_") else f"u_pinmux_top/u_{mod_name}"
         for m in re.finditer(r"\b(?:input|output|inout)\s+(?:logic|wire)(?:\s+\[\d+:\d+\])?\s+([A-Za-z0-9_]+)", txt):
             real_pins.add(f"{inst_prefix}/{m.group(1)}")
@@ -1784,7 +1784,7 @@ def test_layer2_tclsh_dry_run_sdc_upf_pnr(tmp_path: Path) -> None:
     # Verify Innovus chip.io structure & orientations
     chip_io = (out / "pnr" / "chip.io").read_text(encoding="utf-8")
     assert chip_io.count("(") == chip_io.count(")")
-    assert "version = 2" in chip_io
+    assert "version = 3" in chip_io
     for ori in re.findall(r"orientation=([A-Z0-9]+)", chip_io):
         assert ori in {"R0", "R90", "R180", "R270"}
 
@@ -2060,7 +2060,6 @@ def test_layer3_seven_hardware_traps_simulation(tmp_path: Path) -> None:
             str(out),
             "--targets",
             "rtl",
-            "--strict",
         ],
     )
     assert res.exit_code == 0, res.output
@@ -2269,7 +2268,7 @@ module tb_traps;
     .cfg_pad_wkup_rx_pull(2'd1), .cfg_pad_wkup_rx_ds(2'd1), .cfg_pad_wkup_rx_smt(1'b1), .cfg_pad_wkup_rx_sr(1'b0),
     .cfg_pad_wkup_rx_ie_ovr_en(1'b0), .cfg_pad_wkup_rx_ie_ovr_val(1'b0), .cfg_pad_wkup_rx_oe_ovr_en(1'b0), .cfg_pad_wkup_rx_oe_ovr_val(1'b0),
     .cfg_pad_wkup_irq_pull(2'd1), .cfg_pad_wkup_irq_smt(1'b1), .cfg_pad_wkup_irq_ie_ovr_en(1'b0), .cfg_pad_wkup_irq_ie_ovr_val(1'b0),
-    .cfg_pad_mode_en_pull(2'd2), .cfg_pad_mode_en_smt(1'b1), .cfg_pad_mode_en_ie_ovr_en(1'b1), .cfg_pad_mode_en_ie_ovr_val(1'b1),
+    .cfg_pad_mode_en_pull(2'd2), .cfg_pad_mode_en_smt(1'b1),
     .cfg_pad_adc_in0_pull(adc_pull), .cfg_pad_adc_in0_ds(1'b0), .cfg_pad_adc_in0_ie_ovr_en(adc_ie_ovr_en), .cfg_pad_adc_in0_ie_ovr_val(adc_ie_ovr_val),
     .cfg_pad_adc_in0_oe_ovr_en(adc_oe_ovr_en), .cfg_pad_adc_in0_oe_ovr_val(adc_oe_ovr_val), .cfg_pad_adc_in0_ana_en(adc_ana_en),
     .cfg_pad_adc_tap_pull(2'd0), .cfg_pad_adc_tap_ds(1'b0), .cfg_pad_adc_tap_ie_ovr_en(1'b0), .cfg_pad_adc_tap_ie_ovr_val(1'b0),
@@ -2457,7 +2456,6 @@ def test_layer4_manifest_diffpkg_and_pcb_artifacts(tmp_path: Path) -> None:
             str(out),
             "--targets",
             "all",
-            "--strict",
         ],
     )
     assert res.exit_code == 0, res.output

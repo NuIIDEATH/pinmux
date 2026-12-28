@@ -241,7 +241,7 @@ def test_publish(spec, monkeypatch):
     manifest = yaml.safe_load((out / "manifest/pinmux_manifest.yaml").read_text())
     assert manifest["provenance"]["artifacts"]["rtl/pinmux_pkg.sv"]
     smoke = (out / "verify/tb_pinmux_smoke.sv").read_text()
-    assert "PASS" not in smoke and "SKIP" in smoke
+    assert "pinmux_ref_top u_dut" in smoke and "PINMUX_SMOKE_PASS" in smoke
     edit(spec, [(0, "B6", "flip_chip")] + [(1, f"G{i}", f"{i},100") for i in range(2, 31)])
     assert generate(spec).exit_code == 0
     assert not (out / "pnr/chip.io").exists()

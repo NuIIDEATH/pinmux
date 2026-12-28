@@ -678,6 +678,7 @@ def test_jaspergold_suite_and_tclsh_dry_run(tmp_path: Path) -> None:
     v_art = mf["artifacts"]["verify"]
     for key, rel in (
         ("jg_conn", "verify/jg_conn.tcl"),
+        ("jg_conn_map", "verify/jg_conn_map.csv"),
         ("jg_fpv", "verify/jg_fpv.tcl"),
         ("jg_superlint", "verify/jg_superlint.tcl"),
     ):
@@ -686,23 +687,35 @@ def test_jaspergold_suite_and_tclsh_dry_run(tmp_path: Path) -> None:
         assert mf["provenance"]["artifacts"][rel] == sha256_file(out / rel)
 
     jg_conn_txt = (out / "verify" / "jg_conn.tcl").read_text(encoding="utf-8")
-    # Per-domain dft_pad_bypass instances (never bare u_dft_pad_bypass/)
-    assert "u_dft_pad_bypass_main/" in jg_conn_txt
-    assert "u_dft_pad_bypass_aon/" in jg_conn_txt
-    assert "u_dft_pad_bypass/" not in jg_conn_txt
-    # Functional path includes ana_en == 0 (ANA_MIXED) and hold_ctrl == 0
-    assert "cfg_pad_adc_in0_ana_en == 0" in jg_conn_txt
-    assert "main_pad_hold == 0" in jg_conn_txt
+    assert "check_conn -init" in jg_conn_txt
+    assert 'check_conn -load "${_pmx_verify_dir}/jg_conn_map.csv"' in jg_conn_txt
+    assert "check_conn -prove" in jg_conn_txt
+    assert "check_conn -add" not in jg_conn_txt
+
+    jg_map_txt = (out / "verify" / "jg_conn_map.csv").read_text(encoding="utf-8")
+    # Per-domain dft_pad_bypass instances with dot hierarchy (never bare u_dft_pad_bypass.)
+    assert "u_dft_pad_bypass_main." in jg_map_txt
+    assert "u_dft_pad_bypass_aon." in jg_map_txt
+    assert "u_dft_pad_bypass." not in jg_map_txt
+    # Functional path includes AON pass-through, ana_en == 0 (ANA_MIXED), and hold_ctrl == 0
+    assert "u_pinmux_ret_aon.rst_n == 1" in jg_map_txt
+    assert "u_pinmux_ret_aon.pmu_save_main == 0" in jg_map_txt
+    assert "cfg_pad_adc_in0_ana_en == 0" in jg_map_txt
+    assert "main_pad_hold == 0" in jg_map_txt
     # DFT rules include higher-priority mode suppression (SCAN suppresses IDDQ)
-    assert "u_dft_pad_bypass_main/dft_iddq_mode == 0" in jg_conn_txt
+    assert "u_dft_pad_bypass_main.dft_iddq_mode == 0" in jg_map_txt
     # SCAN_BI split into _i and _o (gated by _oe == 1)
-    assert "dft_scan_pad_i2c0_sda_scan_bi_in" in jg_conn_txt
-    assert "scan_bi0_i" in jg_conn_txt
-    assert "dft_scan_pad_i2c0_sda_scan_bi_out" in jg_conn_txt
-    assert "scan_bi0_o" in jg_conn_txt
-    assert "scan_bi0_oe == 1" in jg_conn_txt
+    assert "dft_scan_pad_i2c0_sda_scan_bi_in" in jg_map_txt
+    assert "scan_bi0_i" in jg_map_txt
+    assert "dft_scan_pad_i2c0_sda_scan_bi_out" in jg_map_txt
+    assert "scan_bi0_o" in jg_map_txt
+    assert "scan_bi0_oe == 1" in jg_map_txt
 
     jg_sl_txt = (out / "verify" / "jg_superlint.tcl").read_text(encoding="utf-8")
+    assert "check_superlint -init" in jg_sl_txt
+    assert "check_superlint -extract" in jg_sl_txt
+    assert "check_superlint -report -summary" in jg_sl_txt
+    assert "-add -name" not in jg_sl_txt
     assert "padring_asic.sv" in jg_sl_txt
     assert "PINMUX_SUPERLINT_TOP" in jg_sl_txt
 

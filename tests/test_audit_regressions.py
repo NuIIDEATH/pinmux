@@ -826,23 +826,29 @@ def test_jg_conn_packed_bus_overrides_pri_order_and_analyze_args(tmp_path: Path)
     assert res.exit_code == 0, res.output
 
     jg_conn = (out / "verify" / "jg_conn.tcl").read_text(encoding="utf-8")
-    # Packed bus ports emitted with escaped brackets
-    assert r"pin_pk_gpio_o\[0\]" in jg_conn
-    assert r"pin_pk_gpio_i\[0\]" in jg_conn
-    assert r"pin_pk_gpio_oe\[0\] == 1" in jg_conn
+    assert "check_conn -init" in jg_conn
+    assert "check_conn -load" in jg_conn
+    assert "check_conn -prove" in jg_conn
+    jg_map = (out / "verify" / "jg_conn_map.csv").read_text(encoding="utf-8")
+    # Packed bus ports emitted cleanly in CSV
+    assert ",pin_pk_gpio_o[0]," in jg_map
+    assert ",pin_pk_gpio_i[0]," in jg_map
+    assert "pin_pk_gpio_oe[0] == 1" in jg_map
     # IO override guards present on functional rules
-    assert "cfg_pad_uart0_tx_oe_ovr_en == 0" in jg_conn
-    assert "cfg_pad_uart0_tx_ie_ovr_en == 0" in jg_conn
+    assert "cfg_pad_uart0_tx_oe_ovr_en == 0" in jg_map
+    assert "cfg_pad_uart0_tx_ie_ovr_en == 0" in jg_map
     # PRI_ORDER non-first source suppresses higher-priority source
-    assert "cfg_pad_uart0_tx_func_sel != 3" in jg_conn
+    assert "cfg_pad_uart0_tx_func_sel != 3" in jg_map
     # MODE_ENTRY pad (PAD_MODE_EN) must not emit functional _o -> PAD rule
-    assert "func_pad_mode_en_out" not in jg_conn
+    assert "conn_pad_mode_en_f0_pin_test_mode_in_o" not in jg_map
 
     # jg_fpv.tcl and jg_superlint.tcl must NOT wrap files in [list ...]
     jg_fpv = (out / "verify" / "jg_fpv.tcl").read_text(encoding="utf-8")
     jg_sl = (out / "verify" / "jg_superlint.tcl").read_text(encoding="utf-8")
     assert "[list " not in jg_fpv
     assert "[list " not in jg_sl
+    assert "check_superlint -init" in jg_sl
+    assert "check_superlint -report -summary" in jg_sl
 
     # Verify via tclsh that analyze receives >=3 separate args and check_conn succeeds on escaped brackets
     driver = tmp_path / "check_jg.tcl"
@@ -1090,3 +1096,108 @@ endmodule
         text=True,
     )
     assert proc.returncode == 0, f"Verilator lint failed:\n{proc.stdout}\n{proc.stderr}"
+
+
+def test_commercial_eda_audit_fixes(tmp_path: Path) -> None:
+    """Lock down all 9 commercial EDA audit fixes (P0-1..3, P1-1..3, P2-1..3)."""
+    spec = tmp_path / "eda_audit.xlsx"
+    generate_excel_template(ASIC_TECH, spec, with_examples=True, overwrite=True)
+    out = tmp_path / "out_eda"
+    runner = CliRunner()
+    res = runner.invoke(
+        main,
+        ["gen", "--spec", str(spec), "--tech", str(ASIC_TECH), "--out", str(out), "--targets", "all", "--strict"],
+    )
+    assert res.exit_code == 0, res.output
+
+    # P0-1: chip.io uses Innovus v3 syntax header
+    chip_io = (out / "pnr" / "chip.io").read_text(encoding="utf-8")
+    assert "version = 3" in chip_io
+    assert "version = 2" not in chip_io
+
+    # P0-2: jg_conn.tcl + native jg_conn_map.csv with AON pass-through conditions
+    jg_conn = (out / "verify" / "jg_conn.tcl").read_text(encoding="utf-8")
+    assert "check_conn -init" in jg_conn
+    assert "check_conn -load" in jg_conn
+    assert "check_conn -prove" in jg_conn
+    assert "check_conn -add" not in jg_conn
+    jg_map = (out / "verify" / "jg_conn_map.csv").read_text(encoding="utf-8")
+    assert "CONNECTION," in jg_map
+    assert "u_pinmux_ret_aon.rst_n == 1 && u_pinmux_ret_aon.pmu_save_main == 0" in jg_map
+
+    # P0-3: jg_superlint.tcl valid init / extract / report -summary
+    jg_sl = (out / "verify" / "jg_superlint.tcl").read_text(encoding="utf-8")
+    assert "check_superlint -init" in jg_sl
+    assert "check_superlint -extract" in jg_sl
+    assert "check_superlint -report -summary" in jg_sl
+    assert "-add -name" not in jg_sl
+
+    # P1-1: synth ungroup protection covers core, dft_pad_bypass, pinmux_ret_aon, padring
+    cdns_tcl = (out / "pnr" / "pinmux_preserve_cdns.tcl").read_text(encoding="utf-8")
+    snps_tcl = (out / "pnr" / "pinmux_preserve_snps.tcl").read_text(encoding="utf-8")
+    for mod in ("pinmux_core_main", "dft_pad_bypass_main", "pinmux_ret_aon", "padring_asic"):
+        assert f'_pm_set_db [get_db modules "{mod}"] .ungroup_ok false' in cdns_tcl
+        assert f"set_ungroup [get_designs -quiet {mod}] false" in snps_tcl
+
+    # P1-2: MODE_ENTRY hardwires core_ie = 1'b1 and prunes IE_OVR_EN / IE_OVR_VAL from CSR
+    core_aon = (out / "rtl" / "pinmux_core_aon.sv").read_text(encoding="utf-8")
+    assert "assign pad_mode_en_core_ie = 1'b1;" in core_aon
+    assert "cfg_pad_mode_en_ie_ovr_en" not in core_aon
+    rdl_aon = (out / "csr" / "pinmux_csr_aon.rdl").read_text(encoding="utf-8")
+    m_me = re.search(r"reg\s*\{((?:[^{}]|\{[^{}]*\})*)\}\s*pad_mode_en\b", rdl_aon, re.S | re.I)
+    assert m_me is not None
+    assert "ie_ovr_en" not in m_me.group(1).lower()
+    assert "ie_ovr_val" not in m_me.group(1).lower()
+
+    # P1-3: `timescale 1ns/1ps present in all generated .sv files and tests/csr_sleep_tb.sv
+    for sv in [*sorted((out / "rtl").glob("*.sv")), out / "verify" / "pinmux_safety_assertions.sv"]:
+        assert "`timescale 1ns/1ps" in sv.read_text(encoding="utf-8"), f"Missing timescale in {sv.name}"
+    assert "`timescale 1ns/1ps" in (REPO_ROOT / "tests" / "csr_sleep_tb.sv").read_text(encoding="utf-8")
+
+    # P2-1: pinmux_ret_aon uses non-blocking <= inside always_latch
+    ret_aon = (out / "rtl" / "pinmux_ret_aon.sv").read_text(encoding="utf-8")
+    assert "always_latch begin" in ret_aon
+    assert "<=" in ret_aon
+
+    # P2-2: UPF guards ANA_DIRECT PHY ports behind PINMUX_SKIP_PHY_PORTS
+    upf_txt = (out / "upf" / "pinmux_upf_fragment.upf").read_text(encoding="utf-8")
+    assert "PINMUX_SKIP_PHY_PORTS" in upf_txt
+    if shutil.which("tclsh"):
+        drv = tmp_path / "upf_phy_guard.tcl"
+        drv.write_text(
+            f"""
+set seen_ports [list]
+proc set_port_attributes {{args}} {{
+  global seen_ports
+  set idx [lsearch -exact $args "-ports"]
+  if {{$idx >= 0}} {{ lappend seen_ports [lindex $args [expr {{$idx + 1}}]] }}
+}}
+proc connect_supply_net {{args}} {{}}
+proc set_isolation {{args}} {{}}
+set PINMUX_SKIP_PHY_PORTS 1
+source "{out / "upf" / "pinmux_upf_fragment.upf"}"
+if {{[lsearch -exact $seen_ports "PAD_USB0_DP"] >= 0}} {{
+  puts "PHY_PORT_NOT_SKIPPED"
+  exit 1
+}}
+if {{[lsearch -exact $seen_ports "PAD_UART0_TX"] < 0}} {{
+  puts "PADRING_PORT_MISSING"
+  exit 1
+}}
+puts "UPF_GUARD_OK"
+""",
+            encoding="utf-8",
+        )
+        p_tcl = subprocess.run(["tclsh", str(drv)], capture_output=True, text=True)
+        assert p_tcl.returncode == 0, p_tcl.stdout + p_tcl.stderr
+        assert "UPF_GUARD_OK" in p_tcl.stdout
+
+    # P2-3: YAML spec accepts global.dft_bypass_mode alias and rejects duplicate with dft_bypass_gen
+    y_alias = tmp_path / "alias.yaml"
+    y_alias.write_text("global:\n  dft_bypass_mode: port_hook\npads: []\n", encoding="utf-8")
+    assert runner.invoke(main, ["yaml2excel", "--yaml", str(y_alias), "--out", str(tmp_path / "a.xlsx")]).exit_code == 0
+    y_dup = tmp_path / "dup_alias.yaml"
+    y_dup.write_text("global:\n  dft_bypass_gen: rtl_mux\n  dft_bypass_mode: port_hook\npads: []\n", encoding="utf-8")
+    r_dup = runner.invoke(main, ["yaml2excel", "--yaml", str(y_dup), "--out", str(tmp_path / "d.xlsx")])
+    assert r_dup.exit_code == 1
+    assert "Duplicate key" in r_dup.output

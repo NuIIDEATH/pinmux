@@ -49,6 +49,8 @@ def emit_manifest(
     verify_artifacts: dict[str, Any] | None = None,
     pkg_pcb_files: list[Path] | None = None,
     html_file: Path | None = None,
+    wrappers_artifacts: dict[str, Any] | None = None,
+    sw_artifacts: dict[str, str] | None = None,
 ) -> Path:
     """Emit out/manifest/pinmux_manifest.yaml matching spec.md §9 (only real generated artifacts)."""
     design = ensure_elaborated(target)
@@ -123,7 +125,7 @@ def emit_manifest(
     targets = (
         active_targets
         if active_targets is not None
-        else {"rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "html"}
+        else {"rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb", "html", "wrappers", "sw"}
     )
     artifacts: dict[str, Any] = {}
 
@@ -167,6 +169,12 @@ def emit_manifest(
 
     if "html" in targets and html_file is not None:
         artifacts["html"] = {"viewer": _rel(html_file)}
+
+    if "wrappers" in targets and wrappers_artifacts:
+        artifacts["wrappers"] = wrappers_artifacts
+
+    if "sw" in targets and sw_artifacts:
+        artifacts["sw"] = sw_artifacts
 
     meta: dict[str, Any] = {
         "chip_name": ir.global_cfg.chip_name,
@@ -273,7 +281,15 @@ def emit_manifest(
     if "upf" in targets and upf_file is not None:
         managed_files.append(upf_file)
     if "verify" in targets and verify_artifacts:
-        for key in ("formal_func", "safety_assertions", "smoke_tb", "jg_conn", "jg_fpv", "jg_superlint"):
+        for key in (
+            "formal_func",
+            "safety_assertions",
+            "smoke_tb",
+            "jg_conn",
+            "jg_conn_map",
+            "jg_fpv",
+            "jg_superlint",
+        ):
             rel = verify_artifacts.get(key)
             if isinstance(rel, str):
                 managed_files.append(out_root / rel)
@@ -285,6 +301,17 @@ def emit_manifest(
             managed_files.append(f)
     if "html" in targets and html_file is not None:
         managed_files.append(html_file)
+    if "wrappers" in targets and wrappers_artifacts:
+        ref_rel = wrappers_artifacts.get("ref_top")
+        if isinstance(ref_rel, str):
+            managed_files.append(out_root / ref_rel)
+        for rel in (wrappers_artifacts.get("domain_wrappers") or {}).values():
+            if isinstance(rel, str):
+                managed_files.append(out_root / rel)
+    if "sw" in targets and sw_artifacts:
+        for rel in sw_artifacts.values():
+            if isinstance(rel, str):
+                managed_files.append(out_root / rel)
     snap_path = out_root / SNAPSHOT
     if snap_path.is_file() and not snap_path.is_symlink():
         managed_files.append(snap_path)

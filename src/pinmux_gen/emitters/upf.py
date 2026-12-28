@@ -33,6 +33,7 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
     lines.append("")
     lines.append(f"# 1. Port supply attributes (IEEE 1801 UPF {ir.global_cfg.upf_version})")
 
+    phy_port_lines: list[str] = []
     for p in ir.pads:
         if p.is_phys_pad:
             continue
@@ -40,15 +41,23 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
         if not bank:
             continue
         if ir.global_cfg.upf_version == "1.0":
-            lines.append(
+            stmt = (
                 f"set_related_supply_net -object_list {{{p.pad_name}}} "
                 f"-power {bank.io_supply_net} -ground {bank.io_ground_net}"
             )
         else:
             ss_name = f"SS_{p.io_bank}"
-            lines.append(
-                f"set_port_attributes -ports {{{p.pad_name}}} -driver_supply {ss_name} -receiver_supply {ss_name}"
-            )
+            stmt = f"set_port_attributes -ports {{{p.pad_name}}} -driver_supply {ss_name} -receiver_supply {ss_name}"
+        if p.pad_kind == "ANA_DIRECT":
+            phy_port_lines.append(stmt)
+        else:
+            lines.append(stmt)
+    if phy_port_lines:
+        lines.append("# PHY-owned chip-top ports (set PINMUX_SKIP_PHY_PORTS 1 for standalone pinmux subsystem UPF)")
+        lines.append("if {![info exists PINMUX_SKIP_PHY_PORTS] || !$PINMUX_SKIP_PHY_PORTS} {")
+        for stmt in phy_port_lines:
+            lines.append(f"  {stmt}")
+        lines.append("}")
 
     lines.append("")
     lines.append("# 2. IO cell and physical helper supply net connections")

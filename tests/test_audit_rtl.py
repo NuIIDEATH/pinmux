@@ -159,6 +159,17 @@ def test_verilator_lint_all_rtl_variants(tmp_path: Path) -> None:
 def test_iverilog_functional_simulation(tmp_path: Path) -> None:
     """Simulate generated core + dft_pad_bypass with Icarus Verilog."""
     spec = _make_demo_spec(tmp_path)
+    # Use GPIO_1V8_BI on PAD_I2C1_SDA to exercise virtual OD (native_od=false) in simulation
+    import openpyxl as _openpyxl
+
+    wb_sim = _openpyxl.load_workbook(spec)
+    ws_sim = wb_sim["01_PinList"]
+    hdrs_sim = [ws_sim.cell(1, c).value for c in range(1, ws_sim.max_column + 1)]
+    for r_i in range(2, ws_sim.max_row + 1):
+        if ws_sim.cell(r_i, 2).value == "PAD_I2C1_SDA":
+            ws_sim.cell(r_i, hdrs_sim.index("Cell_Type") + 1, "GPIO_1V8_BI")
+    wb_sim.save(spec)
+    wb_sim.close()
     out = tmp_path / "out_sim"
     runner = CliRunner()
     res = runner.invoke(

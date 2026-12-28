@@ -1,4 +1,5 @@
 // Board demo, MAIN_NS GPIO1_2. Explicitly model UPF clamps upstream of AON.
+`timescale 1ns/1ps
 module csr_sleep_tb;
   import pinmux_csr_main_ns_pkg::*;
   logic clk = 0, rst_n = 0, por_n = 0;
