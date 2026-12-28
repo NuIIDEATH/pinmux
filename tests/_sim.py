@@ -77,7 +77,7 @@ def run_sv_sim(
 
     if resolved == "xrun":
         return subprocess.run(
-            ["xrun", "-64bit", "-sv", "-q", "-top", top_module, *files],
+            ["xrun", "-64bit", "-sv", "-q", "-timescale", "1ns/1ps", "-top", top_module, *files],
             cwd=work_dir,
             capture_output=True,
             text=True,

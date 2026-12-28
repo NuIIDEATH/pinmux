@@ -87,7 +87,7 @@ puts "COMMON_UI_OK"
     assert "COMMON_UI_OK" in proc.stdout
 
 
-@pytest.mark.skipif(shutil.which("verilator") is None, reason="verilator not installed")
+@pytest.mark.skipif(detect_sim() is None and shutil.which("verilator") is None, reason="No SV simulator installed")
 def test_wrappers_verilator_lint_and_self_checking_smoke_tb(tmp_path: Path) -> None:
     """domain_wrap & pinmux_ref_top pass strict Verilator -Wall and self-checking tb_pinmux_smoke passes."""
     spec = _make_demo(tmp_path)
@@ -127,25 +127,26 @@ def test_wrappers_verilator_lint_and_self_checking_smoke_tb(tmp_path: Path) -> N
     rtl_svs = sorted((out / "rtl").glob("*.sv"))
     wrap_svs = sorted((out / "wrappers").glob("*.sv"))
 
-    # Strict Verilator -Wall lint on pinmux_ref_top
-    p_lint = subprocess.run(
-        [
-            "verilator",
-            "--lint-only",
-            "-Wall",
-            "-Wno-TIMESCALEMOD",
-            "-Wno-MULTITOP",
-            "--top-module",
-            "pinmux_ref_top",
-            str(vlt_cfg),
-            str(stubs),
-            *map(str, rtl_svs),
-            *map(str, wrap_svs),
-        ],
-        capture_output=True,
-        text=True,
-    )
-    assert p_lint.returncode == 0, f"Verilator lint failed:\n{p_lint.stdout}\n{p_lint.stderr}"
+    # Strict Verilator -Wall lint on pinmux_ref_top (when verilator is installed)
+    if shutil.which("verilator"):
+        p_lint = subprocess.run(
+            [
+                "verilator",
+                "--lint-only",
+                "-Wall",
+                "-Wno-TIMESCALEMOD",
+                "-Wno-MULTITOP",
+                "--top-module",
+                "pinmux_ref_top",
+                str(vlt_cfg),
+                str(stubs),
+                *map(str, rtl_svs),
+                *map(str, wrap_svs),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert p_lint.returncode == 0, f"Verilator lint failed:\n{p_lint.stdout}\n{p_lint.stderr}"
 
     # Run self-checking tb_pinmux_smoke.sv via unified simulator runner
     if detect_sim() is not None:
@@ -281,3 +282,113 @@ def test_failsafe_od_warning_and_ext_max_voltage_error(tmp_path: Path) -> None:
     assert any(c == "W_OD_NON_FAILSAFE" and "PAD_I2C0_SDA" in loc for c, loc in warn_codes)
     assert any(c == "E_EXT_VOLTAGE_UNSAFE" and "PAD_UART0_TX" in loc for c, loc in err_codes)
     assert not any(c == "E_EXT_VOLTAGE_UNSAFE" and "PAD_I2C0_SCL" in loc for c, loc in err_codes)
+
+
+def test_r2_commercial_eda_fixes(tmp_path: Path) -> None:
+    """Verify R2-1..R2-6: shipped sample --strict, 2-line JG Conn CSV + OD==0, SuperLint reset -none, flip_chip bump callback & PHY guard."""
+    runner = CliRunner()
+
+    # R2-1: Shipped input/pinmux_spec.xlsx passes --strict out of the box
+    out_sample = tmp_path / "out_sample"
+    r_sample = runner.invoke(
+        main,
+        [
+            "gen",
+            "--spec",
+            str(REPO_ROOT / "input" / "pinmux_spec.xlsx"),
+            "--tech",
+            str(ASIC_TECH),
+            "--out",
+            str(out_sample),
+            "--targets",
+            "all",
+            "--strict",
+        ],
+    )
+    assert r_sample.exit_code == 0, r_sample.output
+
+    # R2-2: jg_conn_map.csv uses 2-line CONNECTION (6 cols) + ,COND_EXPR,<cond>, and OD output rules constrain == 0
+    jg_map_lines = (out_sample / "verify" / "jg_conn_map.csv").read_text(encoding="utf-8").splitlines()
+    conn_lines = [line for line in jg_map_lines if line.startswith("CONNECTION,")]
+    cond_lines = [line for line in jg_map_lines if line.startswith(",COND_EXPR,")]
+    assert len(conn_lines) > 0 and len(cond_lines) > 0
+    for cl in conn_lines:
+        assert len(cl.split(",")) == 6, f"CONNECTION row must be 6 columns: {cl}"
+    i2c_out_idx = next(i for i, line in enumerate(jg_map_lines) if "conn_pad_i2c0_sda_f0_pin_i2c0_sda_o" in line)
+    assert jg_map_lines[i2c_out_idx + 1].startswith(",COND_EXPR,")
+    assert "u_pinmux_core_main.pin_i2c0_sda_o == 0" in jg_map_lines[i2c_out_idx + 1]
+
+    # R2-3: jg_superlint.tcl emits clock -none and reset -none before check_superlint -extract
+    jg_sl = (out_sample / "verify" / "jg_superlint.tcl").read_text(encoding="utf-8")
+    assert "clock -none\nreset -none\ncheck_superlint -extract" in jg_sl
+
+    # R2-5 & R2-6: flip_chip bump callback unpacks 4 args (bump_name net_name x y) and guards ANA_DIRECT PHY bumps
+    fc_spec = _make_demo(tmp_path, "fc.xlsx")
+    wb = openpyxl.load_workbook(fc_spec)
+    ws_g = wb["00_Global"]
+    for r in range(2, ws_g.max_row + 1):
+        if ws_g.cell(r, 1).value == "pkg_style":
+            ws_g.cell(r, 2, "flip_chip")
+    ws_p = wb["01_PinList"]
+    for r in range(2, ws_p.max_row + 1):
+        ws_p.cell(r, 7, f"{r * 10},100")
+    wb.save(fc_spec)
+    wb.close()
+
+    out_fc = tmp_path / "out_fc"
+    r_fc = runner.invoke(
+        main,
+        ["gen", "--spec", str(fc_spec), "--tech", str(ASIC_TECH), "--out", str(out_fc), "--targets", "pnr", "--strict"],
+    )
+    assert r_fc.exit_code == 0, r_fc.output
+    bump_tcl = (out_fc / "pnr" / "innovus_bump.tcl").read_text(encoding="utf-8")
+    check_tcl = (out_fc / "pnr" / "innovus_check.tcl").read_text(encoding="utf-8")
+    assert "PINMUX_SKIP_PHY_PORTS" in bump_tcl
+    assert "PINMUX_SKIP_PHY_PORTS" in check_tcl
+    assert "lassign $args bump_name net_name x y" in check_tcl
+
+    if shutil.which("tclsh"):
+        drv = tmp_path / "test_fc_bump.tcl"
+        drv.write_text(
+            f"""
+set assigned_nets [list]
+set bump_db [dict create]
+proc create_bump {{args}} {{
+  global bump_db
+  set nm [lindex $args [expr {{[lsearch -exact $args "-name"] + 1}}]]
+  dict set bump_db $nm ""
+}}
+proc assign_signal_to_bump {{args}} {{
+  global bump_db assigned_nets
+  set nm [lindex $args [expr {{[lsearch -exact $args "-bumps"] + 1}}]]
+  set net [lindex $args [expr {{[lsearch -exact $args "-net"] + 1}}]]
+  dict set bump_db $nm $net
+  lappend assigned_nets $net
+}}
+set PINMUX_SKIP_PHY_PORTS 1
+source "{out_fc / "pnr" / "innovus_bump.tcl"}"
+if {{[lsearch -exact $assigned_nets "PAD_USB0_DP"] >= 0}} {{
+  puts "PHY_BUMP_NOT_SKIPPED"
+  exit 1
+}}
+proc get_db {{args}} {{
+  global bump_db
+  set a0 [lindex $args 0]
+  set a1 [lindex $args 1]
+  if {{$a0 eq "bumps"}} {{ return [expr {{[dict exists $bump_db $a1] ? [list "BUMP:$a1"] : [list]}}] }}
+  if {{$a1 eq ".net.name"}} {{ return [dict get $bump_db [string range $a0 5 end]] }}
+  return ""
+}}
+# Source built-in pinmux_verify directly and test bump verification with 4 args
+if {{[catch {{source "{out_fc / "pnr" / "innovus_check.tcl"}"}}]}} {{}}
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "1"}} {{
+  puts "BUMP_VERIFY_FAILED"
+  exit 1
+}}
+puts "FC_BUMP_OK"
+""",
+            encoding="utf-8",
+        )
+        p_fc = subprocess.run(["tclsh", str(drv)], capture_output=True, text=True)
+        assert p_fc.returncode == 0, p_fc.stdout + p_fc.stderr
+        assert "FC_BUMP_OK" in p_fc.stdout

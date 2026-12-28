@@ -34,7 +34,7 @@ def check(out: Path, sim: str = "auto") -> None:
         ]
         if sim == "xrun":
             result = subprocess.run(
-                ["xrun", "-64bit", "-sv", "-q", "-top", "csr_sleep_tb", *sv_files],
+                ["xrun", "-64bit", "-sv", "-q", "-timescale", "1ns/1ps", "-top", "csr_sleep_tb", *sv_files],
                 cwd=work,
                 capture_output=True,
                 text=True,

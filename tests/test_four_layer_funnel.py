@@ -32,6 +32,7 @@ from pinmux_gen.template_gen import (
     TIMING_COLS,
     generate_excel_template,
 )
+from tests._sim import detect_sim, run_sv_sim
 from tests._stubs import STUBS_SV
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -2041,7 +2042,7 @@ puts "UPF_L2_TCLSH_PASS"
 # =========================================================================
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_layer3_seven_hardware_traps_simulation(tmp_path: Path) -> None:
     spec = _build_golden_excel(tmp_path / "golden.xlsx")
     out = tmp_path / "out_l3"
@@ -2421,15 +2422,9 @@ endmodule
         encoding="utf-8",
     )
 
-    vvp = tmp_path / "traps.vvp"
-    sv_files = sorted(str(p) for p in (out / "rtl").glob("*.sv"))
-    c = subprocess.run(
-        ["iverilog", "-g2012", "-o", str(vvp), str(stubs), *sv_files, str(tb)], capture_output=True, text=True
-    )
-    assert c.returncode == 0, f"iverilog compile failed:\n{c.stderr}"
-
-    r = subprocess.run(["vvp", str(vvp)], capture_output=True, text=True)
-    assert r.returncode == 0, f"vvp failed:\n{r.stdout}\n{r.stderr}"
+    sv_files = sorted((out / "rtl").glob("*.sv"))
+    r = run_sv_sim([stubs, *sv_files, tb], "tb_traps", tmp_path / "sim_traps")
+    assert r.returncode == 0, f"sim failed:\n{r.stdout}\n{r.stderr}"
     assert "ALL_7_TRAPS_PASS" in r.stdout
 
 

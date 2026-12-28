@@ -18,6 +18,7 @@ from pinmux_gen.template_gen import (
     PINLIST_COLS,
     SIGNAL_ATTR_COLS,
 )
+from tests._sim import detect_sim, run_sv_sim
 from tests._stubs import STUBS_SV
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -692,28 +693,24 @@ def _run_sim(tmp_path: Path, out: Path, dft_override: Path | None = None) -> sub
     stubs.write_text(STUBS_SV, encoding="utf-8")
     tb = tmp_path / "tb_hw_inv.sv"
     _write_random_tb(tb)
-    vvp_bin = tmp_path / "tb_hw_inv.vvp"
     dft_sv = dft_override if dft_override is not None else (out / "rtl" / "dft_pad_bypass_main.sv")
-    cmd_c = [
-        "iverilog",
-        "-g2012",
-        "-o",
-        str(vvp_bin),
-        str(stubs),
-        str(out / "rtl" / "pinmux_pkg.sv"),
-        str(out / "rtl" / "pinmux_core_main.sv"),
-        str(dft_sv),
-        str(out / "rtl" / "pinmux_ret_aon.sv"),
-        str(out / "rtl" / "padring_asic.sv"),
-        str(out / "verify" / "pinmux_safety_assertions.sv"),
-        str(tb),
-    ]
-    c_proc = subprocess.run(cmd_c, capture_output=True, text=True)
-    assert c_proc.returncode == 0, f"iverilog compile failed:\n{c_proc.stderr}"
-    return subprocess.run(["vvp", str(vvp_bin)], capture_output=True, text=True)
+    return run_sv_sim(
+        [
+            stubs,
+            out / "rtl" / "pinmux_pkg.sv",
+            out / "rtl" / "pinmux_core_main.sv",
+            dft_sv,
+            out / "rtl" / "pinmux_ret_aon.sv",
+            out / "rtl" / "padring_asic.sv",
+            out / "verify" / "pinmux_safety_assertions.sv",
+            tb,
+        ],
+        "tb_hw_inv",
+        tmp_path / "sim_hw_inv",
+    )
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_hardware_invariants_20k_random_sim(tmp_path: Path) -> None:
     """20,000-cycle fixed-seed random simulation verifying S1-S7 + strict Verilator lint."""
     spec = _build_hw_inv_spec(tmp_path / "hw_inv.xlsx")
@@ -771,7 +768,7 @@ def test_hardware_invariants_20k_random_sim(tmp_path: Path) -> None:
     assert r_proc.returncode == 0 and "HW_INVARIANTS_20K_PASS" in r_proc.stdout, r_proc.stdout + r_proc.stderr
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_hardware_invariants_mutation_kill(tmp_path: Path) -> None:
     """Injecting a single-point S1 fault (dropping pre_in_iso=1 in HIGHZ) must be caught by S1 assertion."""
     spec = _build_hw_inv_spec(tmp_path / "hw_inv_mut.xlsx")

@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import re
-import shutil
-import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +35,7 @@ from pinmux_gen.template_gen import (
     TIMING_COLS,
 )
 from pinmux_gen.utils import eval_bool_expr
+from tests._sim import detect_sim, run_sv_sim
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ASIC_TECH = REPO_ROOT / "config" / "pad_tech_asic.yaml"
@@ -871,7 +870,7 @@ def test_invariant_bool_expr_evaluator_fuzz(expr: str, vals: dict[str, int]) -> 
     assert got is _ref_eval_ieee1800(expr, vals), f"Mismatch for expr='{expr}', vals={vals}"
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_bool_expr_against_iverilog_oracle(tmp_path: Path) -> None:
     """Verify 50 seeded boolean expressions match real iverilog + vvp evaluation."""
     import random
@@ -931,8 +930,5 @@ def test_bool_expr_against_iverilog_oracle(tmp_path: Path) -> None:
 
     tb = tmp_path / "tb_oracle.sv"
     tb.write_text("\n".join(lines), encoding="utf-8")
-    vvp = tmp_path / "tb_oracle.vvp"
-    cp = subprocess.run(["iverilog", "-g2012", "-o", str(vvp), str(tb)], capture_output=True, text=True)
-    assert cp.returncode == 0, f"iverilog compile failed:\n{cp.stderr}"
-    rp = subprocess.run(["vvp", str(vvp)], capture_output=True, text=True)
+    rp = run_sv_sim([tb], "tb_oracle", tmp_path / "sim_oracle")
     assert rp.returncode == 0 and "ORACLE_50_PASS" in rp.stdout, rp.stdout + rp.stderr

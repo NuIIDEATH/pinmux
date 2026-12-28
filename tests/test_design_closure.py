@@ -13,6 +13,7 @@ from pinmux_gen.cli import main
 from pinmux_gen.elaborator import elaborate_design
 from pinmux_gen.parser import parse_spec
 from pinmux_gen.template_gen import generate_excel_template
+from tests._sim import detect_sim, run_sv_sim
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 TECH = REPO_ROOT / "config" / "pad_tech_asic.yaml"
@@ -132,28 +133,14 @@ def test_swap(spec, other, expected):
 
 
 def simulate(spec, body, files):
-    import subprocess
-
     tb = spec.parent / "tb.sv"
-    tb.write_text("module tb;\n" + body + "\nendmodule\n")
+    tb.write_text("`timescale 1ns/1ps\nmodule tb;\n" + body + "\nendmodule\n")
     rtl = spec.parent / "out/rtl"
-    subprocess.run(
-        [
-            "iverilog",
-            "-g2012",
-            "-s",
-            "tb",
-            "-o",
-            str(tb.with_suffix(".vvp")),
-            str(tb),
-            *[str(rtl / (f + ".sv")) for f in files],
-        ],
-        check=True,
-    )
-    subprocess.run(["vvp", str(tb.with_suffix(".vvp"))], check=True)
+    r = run_sv_sim([tb, *[rtl / (f + ".sv") for f in files]], "tb", spec.parent / "sim_dc")
+    assert r.returncode == 0, r.stdout + r.stderr
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 @pytest.mark.parametrize("fpga", [False, True])
 def test_sleep_sequence(spec, fpga):
     r = generate(spec, FPGA_TECH if fpga else TECH, extra=("--csr-tech", str(TECH)))
@@ -197,7 +184,7 @@ end
     )
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_hook_and_xor(spec):
     edit(spec, [(0, "B8", "port_hook"), (3, "C3", "scan_a ^ scan_b")])
     r = generate(spec)
@@ -305,7 +292,7 @@ def test_custom_supply_and_analog_sink(spec):
     )
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None or shutil.which("vvp") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_explicit_literals_and_xor_reach_rtl(spec):
     edit(spec, [(3, "C3", "(scan_a ^ scan_b) & 1'b1 & ~0")])
     r = generate(spec)

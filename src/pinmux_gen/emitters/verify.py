@@ -499,6 +499,11 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
     )
     dft_cases_by_mode = {c.key.split(":", 1)[1]: c for c in design.sdc_cases if c.key.startswith("dft:")}
 
+    def _write_conn(name: str, src_blk: str, src_sig: str, dst_blk: str, dst_sig: str, cond: str) -> None:
+        w.writerow(["CONNECTION", name, src_blk, src_sig, dst_blk, dst_sig])
+        if cond and cond != "1":
+            w.writerow(["", "COND_EXPR", cond])
+
     def _aon_pass_conds(rp_obj: Any, pad_reg_lower: str) -> list[str]:
         if not rp_obj.needs_aon_stage:
             return []
@@ -574,17 +579,16 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                         out_conds.append(f"{core_inst}.{oe_ovr_en_port} == 0")
                     if attr.dir == "IO" and oe_port is not None:
                         out_conds.append(f"{core_inst}.{oe_port} == {0 if oe_pol == 'low' else 1}")
+                    if attr.is_od:
+                        out_conds.append(f"{core_inst}.{ip_p} == 0")
                     cond_expr = " && ".join(out_conds) if out_conds else "1"
-                    w.writerow(
-                        [
-                            "CONNECTION",
-                            f"conn_{p.reg_lower}_f{f_idx}_{to_sv_ident(ip_p)}",
-                            core_inst,
-                            ip_p,
-                            padring_inst,
-                            p.pad_name,
-                            cond_expr,
-                        ]
+                    _write_conn(
+                        f"conn_{p.reg_lower}_f{f_idx}_{to_sv_ident(ip_p)}",
+                        core_inst,
+                        ip_p,
+                        padring_inst,
+                        p.pad_name,
+                        cond_expr,
                     )
                 elif _I_PORT_RE.search(ip_p):
                     if "ie_ovr_en" not in warl_map and p.rst_ie == "0":
@@ -593,16 +597,13 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                     if "ie_ovr_en" in warl_map:
                         in_conds.append(f"{core_inst}.{ie_ovr_en_port} == 0")
                     cond_expr = " && ".join(in_conds) if in_conds else "1"
-                    w.writerow(
-                        [
-                            "CONNECTION",
-                            f"conn_{p.reg_lower}_f{f_idx}_{to_sv_ident(ip_p)}",
-                            padring_inst,
-                            p.pad_name,
-                            core_inst,
-                            ip_p,
-                            cond_expr,
-                        ]
+                    _write_conn(
+                        f"conn_{p.reg_lower}_f{f_idx}_{to_sv_ident(ip_p)}",
+                        padring_inst,
+                        p.pad_name,
+                        core_inst,
+                        ip_p,
+                        cond_expr,
                     )
 
     # DFT bypass connectivity checks
@@ -626,51 +627,39 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         cond_expr = " && ".join(cond_list) if cond_list else "1"
         sig_id = to_sv_ident(dm.dft_sig) if dm.dft_sig else p.reg_lower
         if dm.dft_role == "SCAN_BI":
-            w.writerow(
-                [
-                    "CONNECTION",
-                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_in",
-                    padring_inst,
-                    p.pad_name,
-                    dft_inst,
-                    f"{sig_id}_i",
-                    cond_expr,
-                ]
+            _write_conn(
+                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_in",
+                padring_inst,
+                p.pad_name,
+                dft_inst,
+                f"{sig_id}_i",
+                cond_expr,
             )
-            w.writerow(
-                [
-                    "CONNECTION",
-                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_out",
-                    dft_inst,
-                    f"{sig_id}_o",
-                    padring_inst,
-                    p.pad_name,
-                    f"{cond_expr} && {dft_inst}.{sig_id}_oe == 1",
-                ]
+            _write_conn(
+                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_out",
+                dft_inst,
+                f"{sig_id}_o",
+                padring_inst,
+                p.pad_name,
+                f"{cond_expr} && {dft_inst}.{sig_id}_oe == 1",
             )
         elif dm.dft_role == "SCAN_OUT":
-            w.writerow(
-                [
-                    "CONNECTION",
-                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
-                    dft_inst,
-                    sig_id,
-                    padring_inst,
-                    p.pad_name,
-                    cond_expr,
-                ]
+            _write_conn(
+                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
+                dft_inst,
+                sig_id,
+                padring_inst,
+                p.pad_name,
+                cond_expr,
             )
         else:
-            w.writerow(
-                [
-                    "CONNECTION",
-                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
-                    padring_inst,
-                    p.pad_name,
-                    dft_inst,
-                    sig_id,
-                    cond_expr,
-                ]
+            _write_conn(
+                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
+                padring_inst,
+                p.pad_name,
+                dft_inst,
+                sig_id,
+                cond_expr,
             )
     return buf.getvalue()
 
@@ -757,6 +746,8 @@ def _emit_jg_superlint(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         "config_rtlds -rule -enable -domain {LINT}",
         f"analyze -sv12 {file_items}",
         'elaborate -top "${_pmx_sl_top}"',
+        "clock -none",
+        "reset -none",
         "check_superlint -extract",
         "# Optional targeted waiver example (valid JasperGold SuperLint syntax):",
         '# check_superlint -waiver -add -tag LAT_NR_BLAS -module pinmux_ret_aon -comment "Intentional clockless AON retention latch"',

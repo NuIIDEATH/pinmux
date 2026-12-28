@@ -15,6 +15,7 @@ from pinmux_gen.cli import main
 from pinmux_gen.linter import lint_ir
 from pinmux_gen.parser import parse_spec
 from pinmux_gen.template_gen import generate_excel_template
+from tests._sim import detect_sim, run_sv_sim
 from tests._stubs import STUBS_SV
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -155,7 +156,7 @@ def test_verilator_lint_all_rtl_variants(tmp_path: Path) -> None:
     assert p4.returncode == 0, f"Verilator FPGA strict failed:\n{p4.stdout}\n{p4.stderr}"
 
 
-@pytest.mark.skipif(shutil.which("iverilog") is None, reason="iverilog not installed")
+@pytest.mark.skipif(detect_sim() is None, reason="No SV simulator installed")
 def test_iverilog_functional_simulation(tmp_path: Path) -> None:
     """Simulate generated core + dft_pad_bypass with Icarus Verilog."""
     spec = _make_demo_spec(tmp_path)
@@ -430,27 +431,18 @@ endmodule
     stubs.write_text(BEHAVIORAL_CELL_STUBS, encoding="utf-8")
     tb = tmp_path / "tb_sim.sv"
     tb.write_text(tb_code, encoding="utf-8")
-    vvp_out = tmp_path / "sim.vvp"
-
-    c = subprocess.run(
+    r = run_sv_sim(
         [
-            "iverilog",
-            "-g2012",
-            "-o",
-            str(vvp_out),
-            str(stubs),
-            str(out / "rtl" / "pinmux_pkg.sv"),
-            str(out / "rtl" / "pinmux_core_main.sv"),
-            str(out / "rtl" / "dft_pad_bypass_main.sv"),
-            str(tb),
+            stubs,
+            out / "rtl" / "pinmux_pkg.sv",
+            out / "rtl" / "pinmux_core_main.sv",
+            out / "rtl" / "dft_pad_bypass_main.sv",
+            tb,
         ],
-        capture_output=True,
-        text=True,
+        "tb_sim",
+        tmp_path / "sim_audit",
     )
-    assert c.returncode == 0, f"iverilog compile failed:\n{c.stderr}"
-
-    r = subprocess.run(["vvp", str(vvp_out)], capture_output=True, text=True)
-    assert r.returncode == 0, f"vvp failed:\n{r.stdout}\n{r.stderr}"
+    assert r.returncode == 0, f"sim failed:\n{r.stdout}\n{r.stderr}"
     assert "SIM_PASS" in r.stdout
 
 

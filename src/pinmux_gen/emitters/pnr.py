@@ -155,6 +155,7 @@ def _emit_innovus_bump(ir: PinmuxIR) -> str:
     lines = [hdr.rstrip()]
     if ir.tech.target == "asic":
         lines.append("# Bumps only. Complete cell creation and wiring, then source innovus_check.tcl")
+    phy_bump_lines: list[str] = []
     for p in ir.pads:
         if not p.bump_coord or p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC":
             continue
@@ -163,8 +164,18 @@ def _emit_innovus_bump(ir: PinmuxIR) -> str:
             continue
         x, y = parts[0], parts[1]
         net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
-        lines.append(f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -location {{{x} {y}}}")
-        lines.append(f"assign_signal_to_bump -bumps bump_{p.reg_lower} -net {net_name}")
+        cmd_create = f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -location {{{x} {y}}}"
+        cmd_assign = f"assign_signal_to_bump -bumps bump_{p.reg_lower} -net {net_name}"
+        if p.pad_kind == "ANA_DIRECT":
+            phy_bump_lines.extend([cmd_create, cmd_assign])
+        else:
+            lines.extend([cmd_create, cmd_assign])
+    if phy_bump_lines:
+        lines.append("# PHY-owned chip-top bumps (set PINMUX_SKIP_PHY_PORTS 1 for standalone pinmux subsystem)")
+        lines.append("if {![info exists PINMUX_SKIP_PHY_PORTS] || !$PINMUX_SKIP_PHY_PORTS} {")
+        for stmt in phy_bump_lines:
+            lines.append(f"  {stmt}")
+        lines.append("}")
     return "\n".join(lines) + "\n"
 
 
@@ -471,7 +482,7 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
         '        return [expr {[get_db [lindex $objs 0] .place_status] ne "unplaced"}]',
         "      }",
         "      bump {",
-        "        lassign $args bump_name cell_name net_name coord",
+        "        lassign $args bump_name net_name x y",
         "        set objs [get_db bumps $bump_name]",
         "        if {![llength $objs]} { return 0 }",
         "        return [expr {[get_db [lindex $objs 0] .net.name] eq $net_name}]",
@@ -531,6 +542,7 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
                     check("net", f"{inst}/{pin}", net.net_name)
 
     if ir.global_cfg.pkg_style == "flip_chip":
+        phy_bump_checks: list[tuple[str, str, str, str]] = []
         for p in ir.pads:
             if p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC" or not p.bump_coord:
                 continue
@@ -539,7 +551,15 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
                 continue
             x, y = coords
             net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
-            check("bump", f"bump_{p.reg_lower}", net_name, x, y)
+            if p.pad_kind == "ANA_DIRECT":
+                phy_bump_checks.append((f"bump_{p.reg_lower}", net_name, x, y))
+            else:
+                check("bump", f"bump_{p.reg_lower}", net_name, x, y)
+        if phy_bump_checks:
+            lines.append("if {![info exists PINMUX_SKIP_PHY_PORTS] || !$PINMUX_SKIP_PHY_PORTS} {")
+            for bname, net_name, x, y in phy_bump_checks:
+                lines.append("  _pinmux_require bump " + " ".join(_quote(a) for a in (bname, net_name, x, y)))
+            lines.append("}")
 
     lines.append("rename _pinmux_require {}")
     return "\n".join(lines) + "\n"

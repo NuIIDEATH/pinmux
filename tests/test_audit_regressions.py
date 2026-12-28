@@ -832,7 +832,7 @@ def test_jg_conn_packed_bus_overrides_pri_order_and_analyze_args(tmp_path: Path)
     jg_map = (out / "verify" / "jg_conn_map.csv").read_text(encoding="utf-8")
     # Packed bus ports emitted cleanly in CSV
     assert ",pin_pk_gpio_o[0]," in jg_map
-    assert ",pin_pk_gpio_i[0]," in jg_map
+    assert ",pin_pk_gpio_i[0]\n" in jg_map
     assert "pin_pk_gpio_oe[0] == 1" in jg_map
     # IO override guards present on functional rules
     assert "cfg_pad_uart0_tx_oe_ovr_en == 0" in jg_map
