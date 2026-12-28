@@ -657,6 +657,32 @@ def test_sdc_static_expansion_and_quoting_contract(tmp_path: Path) -> None:
     assert 'cfg_pad_uart0_tx_func_sel\\[*\\]"' in exc_exp
     assert '# set_false_path -through [get_pins -quiet "u_pinmux/u_custom_padring/u_pad_uart0_tx/' in exc_exp
 
+    # Inherit default padring_inst from preamble when padring_inst=None
+    exc_custom_pre = (
+        (out1 / "sdc" / "pinmux_exceptions.sdc")
+        .read_text(encoding="utf-8")
+        .replace('set _pmx_padring "u_padring"', 'set _pmx_padring "u_inherited_ring"')
+    )
+    exc_inherited = expand_sdc_static(exc_custom_pre, hier_prefix="u_pinmux")
+    assert '# set_false_path -through [get_pins -quiet "u_pinmux/u_inherited_ring/u_pad_uart0_tx/' in exc_inherited
+
+    # Reject Tcl-unsafe characters in hier_prefix / padring_inst and unbraced $_pmx_ residual
+    for bad_hp in ('u_pmx"bad', "u_pmx;evil", "u_pmx [cmd]", "u_pmx$var"):
+        with pytest.raises(ValueError, match="Unsafe Tcl"):
+            expand_sdc_static(exc_custom_pre, hier_prefix=bad_hp)
+    with pytest.raises(ValueError, match="Unsafe Tcl"):
+        expand_sdc_static(exc_custom_pre, hier_prefix="u_pmx", padring_inst="u_ring;bad")
+    unbraced_var = (
+        (out1 / "sdc" / "pinmux_case_func_base.sdc")
+        .read_text(encoding="utf-8")
+        .replace(
+            SDC_STRIP_MARKERS["epilogue_begin"],
+            'set_case_analysis 0 [get_pins -quiet "$_pmx_hp*/x"]\n' + SDC_STRIP_MARKERS["epilogue_begin"],
+        )
+    )
+    with pytest.raises(ValueError, match="Residual"):
+        expand_sdc_static(unbraced_var, hier_prefix="u_pinmux")
+
     # 4. Broken/duplicate/out-of-order strip markers and residual Tcl/vars must fail fast with ValueError
     sample_txt = sdc_files1[0].read_text(encoding="utf-8")
     for marker_key in ("preamble_begin", "preamble_end", "epilogue_begin", "epilogue_end"):

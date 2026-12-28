@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from pathlib import Path
 from types import MappingProxyType
@@ -27,11 +28,15 @@ SDC_STRIP_MARKERS: Mapping[str, str] = MappingProxyType(
 )
 
 
+_PREAMBLE_PADRING_RE = re.compile(r'^set\s+_pmx_padring\s+"([^"]+)"$')
+_TCL_UNSAFE_RE = re.compile(r'["$\[\]{};\\\s]')
+
+
 def expand_sdc_static(
     sdc_text: str,
     *,
     hier_prefix: str = "",
-    padring_inst: str = "u_padring",
+    padring_inst: str | None = None,
 ) -> str:
     """Strip runtime preamble/epilogue blocks and substitute ${_pmx_hp}/${_pmx_padring}."""
     pre_b = SDC_STRIP_MARKERS["preamble_begin"]
@@ -42,6 +47,7 @@ def expand_sdc_static(
     out_lines: list[str] = []
     in_block: str | None = None
     seen_blocks: set[str] = set()
+    preamble_padring: str | None = None
 
     for line in sdc_text.splitlines():
         stripped = line.strip()
@@ -73,6 +79,11 @@ def expand_sdc_static(
             in_block = None
             seen_blocks.add("epilogue")
             continue
+        if in_block == "preamble":
+            m_pr = _PREAMBLE_PADRING_RE.match(stripped)
+            if m_pr:
+                preamble_padring = m_pr.group(1)
+            continue
         if in_block is None:
             out_lines.append(line)
 
@@ -83,15 +94,21 @@ def expand_sdc_static(
         raise ValueError(f"Missing required SDC strip block(s): {', '.join(sorted(missing))}")
 
     hp_clean = hier_prefix.strip().rstrip("/")
+    if hp_clean and _TCL_UNSAFE_RE.search(hp_clean):
+        raise ValueError(f"Unsafe Tcl character in hier_prefix: {hier_prefix!r}")
     hp_val = f"{hp_clean}/" if hp_clean else ""
-    padring_val = padring_inst.strip().strip("/") or "u_padring"
+
+    raw_padring = preamble_padring if padring_inst is None else padring_inst
+    padring_val = (raw_padring or "").strip().strip("/") or "u_padring"
+    if _TCL_UNSAFE_RE.search(padring_val):
+        raise ValueError(f"Unsafe Tcl character in padring_inst: {raw_padring!r}")
 
     expanded = "\n".join(out_lines) + "\n"
     expanded = expanded.replace(f"${{{SDC_SUBST_VARS['hier_prefix']}}}", hp_val)
     expanded = expanded.replace(f"${{{SDC_SUBST_VARS['padring_inst']}}}", padring_val)
 
-    if "${_pmx_" in expanded:
-        raise ValueError("Residual ${_pmx_*} placeholder remained after static SDC expansion")
+    if "${_pmx_" in expanded or "$_pmx_" in expanded:
+        raise ValueError("Residual _pmx_ placeholder remained after static SDC expansion")
     for line in expanded.splitlines():
         s = line.strip()
         if not s or s.startswith("#"):
