@@ -36,13 +36,13 @@ pinmux_core -> dft_pad_bypass -> domain-exit isolation -> pinmux_ret_aon -> padr
 
 ## Innovus Physical Handoff
 
-`chip.io` defines IO ring ordering and `innovus_bump.tcl` creates/assigns flip-chip bumps. Project-side scripts must complete non-RTL physical cell creation, PG/POC hookup, and staggered dual-row pitch/offset placement. After placement in an Innovus session with the design loaded, define `pinmux_verify {kind args}` and run `source out/pnr/innovus_check.tcl`.
+`chip.io` defines IO ring ordering and `innovus_bump.tcl` creates/assigns flip-chip bumps (set `PINMUX_SKIP_PHY_PORTS=1` when `ANA_DIRECT` bumps are wired outside RTL). Project-side scripts must complete non-RTL physical cell creation, PG/POC hookup, and staggered dual-row pitch/offset placement. After placement in an Innovus Common UI session with the design loaded, run `source out/pnr/innovus_check.tcl`; it ships with a built-in `get_db` verifier (checking cell master, net connection, placed status, and bump net/coordinate tolerance `< 1e-3`). To enforce custom staggered pitch/offset or legacy DB rules, define a custom `pinmux_verify {kind args}` command before sourcing.
 
 | Callback Signature | Database Check Requirement |
 | --- | --- |
 | `cell instance master` | Instance exists and is bound to the specified library cell master |
 | `net instance/pin net_name` | Physical helper and signal/analog IO cell supply pins, POC driver, and all POC sinks are electrically connected to the target net |
-| `row instance side row order` | Side, inner/outer row, ring order, and project-defined staggered pitch/offset match |
+| `row instance side row order` | Built-in default verifies placed status; override to also check side, inner/outer row, ring order, and staggered pitch/offset |
 | `bump bump_name net_name x y` | In `flip_chip` mode, bonded bump instance, signal/supply net, and `(x, y)` coordinates match |
 
 Return integer `1` only when a check succeeds. Missing callbacks, non-`1` returns, or database query errors abort the check script.
@@ -62,4 +62,4 @@ ruff format --check src tests
 - `gen` stages all emitters and external CSR generation in a temporary directory. Initial publication renames the stage atomically; updates to existing directories replace managed files with rollback on error.
 - `.pinmux-files.json` tracks digests of all managed files, cleans up obsolete managed outputs per target, preserves unmanaged user files, and refuses to overwrite locally modified managed files. Partial target builds invalidate stale manifests and block mixing outputs from changed inputs.
 - `manifest/pinmux_manifest.yaml` records SHA-256 digests of the workbook, physical tech YAML, CSR tech YAML, register layout, generator source tree, and emitted managed artifacts under `provenance`.
-- `tb_pinmux_smoke.sv` is an unwired skeleton that prints `SKIP`. End-to-end APB -> Core -> DFT -> AON -> Padring sleep simulation is verified by `tests/check_csr_sleep.py` and `tests/csr_sleep_tb.sv`.
+- `verify/tb_pinmux_smoke.sv` is a self-checking smoke testbench instantiated around `wrappers/pinmux_ref_top.sv` that drives POR and `FUNC_SEL` toggles and prints `PINMUX_SMOKE_PASS`. End-to-end APB -> Core -> DFT -> AON -> Padring sleep simulation is verified by `tests/check_csr_sleep.py` and `tests/csr_sleep_tb.sv`.

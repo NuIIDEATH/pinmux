@@ -1,4 +1,4 @@
-"""Top-level integration contract emitter: pinmux_manifest.yaml (v1.2 schema)."""
+"""Top-level integration contract emitter: pinmux_manifest.yaml (v1.3 schema)."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from ..elaborator import ElaboratedDesign, ensure_elaborated
 from ..ir import PinmuxIR
 from ..publication import SNAPSHOT, source_digest
 from ..utils import sha256_file, signal_to_port_base, to_sv_ident, write_text_file
+from .sdc import SDC_DIALECTS, SDC_STRIP_MARKERS, SDC_SUBST_VARS
 
 _BUS_IDX_RE = re.compile(r"^([A-Za-z0-9_]+)\[(\d+)\]$")
 
@@ -139,6 +140,9 @@ def emit_manifest(
         artifacts["sdc"] = {
             "hier_prefix_var": "PINMUX_HIER_PREFIX",
             "padring_inst_var": "PINMUX_PADRING_INST",
+            "subst_vars": dict(SDC_SUBST_VARS),
+            "strip_markers": dict(SDC_STRIP_MARKERS),
+            "dialects": list(SDC_DIALECTS),
             **sdc_artifacts,
         }
 

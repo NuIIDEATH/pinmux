@@ -1512,8 +1512,8 @@ def test_round3_negated_enable_expr_sdc_and_literal_strip(tmp_path: Path) -> Non
     )
     assert res.exit_code == 0, res.output
     sdc_txt = (out / "sdc" / "pinmux_case_scan.sdc").read_text(encoding="utf-8")
-    assert "set_case_analysis 1 [get_pins -quiet ${_pmx_hp}*/dft_en]" in sdc_txt
-    assert "set_case_analysis 0 [get_pins -quiet ${_pmx_hp}*/scan_bypass]" in sdc_txt
+    assert 'set_case_analysis 1 [get_pins -quiet "${_pmx_hp}*/dft_en"]' in sdc_txt
+    assert 'set_case_analysis 0 [get_pins -quiet "${_pmx_hp}*/scan_bypass"]' in sdc_txt
 
 
 # R3.5: Strict tclsh dry-run for icc2_io_place.tcl & flip_chip innovus_bump.tcl
@@ -2238,8 +2238,8 @@ def test_round4_active_low_enable_expr_paren_neg_and_pri_order_manifest(tmp_path
 
     base_sdc = (out / "sdc" / "pinmux_case_func_base.sdc").read_text(encoding="utf-8")
     scan_sdc = (out / "sdc" / "pinmux_case_scan.sdc").read_text(encoding="utf-8")
-    assert "set_case_analysis 1 [get_pins -quiet ${_pmx_hp}*/dft_scan_n]" in base_sdc
-    assert "set_case_analysis 0 [get_pins -quiet ${_pmx_hp}*/dft_scan_n]" in scan_sdc
+    assert 'set_case_analysis 1 [get_pins -quiet "${_pmx_hp}*/dft_scan_n"]' in base_sdc
+    assert 'set_case_analysis 0 [get_pins -quiet "${_pmx_hp}*/dft_scan_n"]' in scan_sdc
 
     mf = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
     urx = mf["signal_to_pads"]["UART0_RX"]
@@ -2638,11 +2638,11 @@ def test_round5_final_rc_regressions(tmp_path: Path) -> None:
     sc_txt = (out_sdc / "sdc" / "pinmux_case_scan.sdc").read_text(encoding="utf-8")
     fb_vals = {
         m.group(2): int(m.group(1))
-        for m in re.finditer(r"set_case_analysis ([01]) \[get_pins -quiet \$\{_pmx_hp\}\*/([A-Za-z0-9_]+)\]", fb_txt)
+        for m in re.finditer(r'set_case_analysis ([01]) \[get_pins -quiet "\$\{_pmx_hp\}\*/([A-Za-z0-9_]+)"\]', fb_txt)
     }
     sc_vals = {
         m.group(2): int(m.group(1))
-        for m in re.finditer(r"set_case_analysis ([01]) \[get_pins -quiet \$\{_pmx_hp\}\*/([A-Za-z0-9_]+)\]", sc_txt)
+        for m in re.finditer(r'set_case_analysis ([01]) \[get_pins -quiet "\$\{_pmx_hp\}\*/([A-Za-z0-9_]+)"\]', sc_txt)
     }
     assert eval_bool_expr("~dft_scan_n & ~dft_bypass_n", fb_vals) is False
     assert eval_bool_expr("~atb_en_n | atb_force", fb_vals) is False
@@ -3274,7 +3274,9 @@ puts "CDNS_EMPTY_GUARD_PASS"
     scan_sdc = (out_4c / "sdc" / "pinmux_case_scan.sdc").read_text(encoding="utf-8")
     scan_vals = {
         m.group(2): int(m.group(1))
-        for m in re.finditer(r"set_case_analysis ([01]) \[get_pins -quiet \$\{_pmx_hp\}\*/([A-Za-z0-9_]+)\]", scan_sdc)
+        for m in re.finditer(
+            r'set_case_analysis ([01]) \[get_pins -quiet "\$\{_pmx_hp\}\*/([A-Za-z0-9_]+)"\]', scan_sdc
+        )
     }
     assert scan_vals.get("dft_en") == 1 and scan_vals.get("scan_sel") == 1
     assert eval_bool_expr("dft_en", scan_vals) is True
@@ -3749,7 +3751,7 @@ endmodule
     )
     sdc_qspi = (out_tm / "sdc" / "pinmux_case_func_qspi_boot.sdc").read_text(encoding="utf-8")
     # PAD_U1 auto-locked to func_sel=1 (bit 0 = 1)
-    assert "set_case_analysis 1 [get_pins -quiet ${_pmx_hp}*/cfg_pad_u1_func_sel\\[0\\]]" in sdc_qspi
+    assert 'set_case_analysis 1 [get_pins -quiet "${_pmx_hp}*/cfg_pad_u1_func_sel\\[0\\]"]' in sdc_qspi
 
     # Verify manifest smoke_tb, formal_conn_scan Pad_Kind, cdns rename _pm_set_db "", and PCB Bidirectional on Dir=I+SCAN_OUT
     m_tm = yaml.safe_load((out_tm / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
@@ -4260,7 +4262,10 @@ def test_round9_final_closure(tmp_path: Path) -> None:
             ["BANK_MAIN", "VDDIO_1V8", "VSSIO", "VDD_MAIN", "VSS", "1.8V", 16],
             ["BANK_AON", "VDDIO_AON", "VSSIO_AON", "VDD_AON", "VSS_AON", "1.8V", 16],
         ],
-        [["GPIO0[*]", "gpio0", "IO", 1, "high", "N", "N", "REG_SEL", "pack"]],
+        [
+            ["GPIO0[*]", "gpio0", "IO", 1, "high", "N", "N", "REG_SEL", "pack"],
+            ["AON_SIG0", "aon_ip", "IO", 0, "high", "N", "N", "REG_SEL", "expand"],
+        ],
         [
             _pin_row(1, "PAD_VDD0", "PG", "P1", "N", "BANK_MAIN", "", "", "VDDIO_1V8", "", "", ""),
             _pin_row(2, "PAD_VSS0", "PG", "P2", "N", "BANK_MAIN", "", "", "VSSIO_1V8", "", "", ""),
@@ -4276,7 +4281,7 @@ def test_round9_final_closure(tmp_path: Path) -> None:
                 "AON",
                 "GPIO_1V8_BI",
                 "0",
-                funcs=["GPIO0[0]"],
+                funcs=["AON_SIG0"],
             ),
             _pin_row(
                 5,

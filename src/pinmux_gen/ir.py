@@ -480,7 +480,7 @@ class ClockPinInfo(BaseModel):
 
 def check_field_warl(field: RegFieldDef, pad: Pad, tech: TechConfig) -> bool:
     """Single-source-of-truth WARL field eligibility check."""
-    if field.name.upper() in ("IE_OVR_EN", "IE_OVR_VAL") and any(
+    if field.name.upper() in ("IE_OVR_EN", "IE_OVR_VAL", "OE_OVR_EN", "OE_OVR_VAL", "ANA_EN") and any(
         dm.dft_role == "MODE_ENTRY" for dm in pad.dft_mappings
     ):
         return False

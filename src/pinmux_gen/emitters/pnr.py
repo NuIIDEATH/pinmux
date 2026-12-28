@@ -228,16 +228,25 @@ def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
 
     if ir.global_cfg.pkg_style == "flip_chip":
         lines.append("# Flip-chip bump creation (includes ANA_DIRECT; excludes CORNER/BREAKER/POC)")
+        phy_icc2_bumps: list[str] = []
         for p in ir.pads:
             if not p.bump_coord or p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC":
                 continue
             parts = [c.strip() for c in p.bump_coord.split(",")]
             if len(parts) == 2:
                 net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
-                lines.append(
-                    f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -origin {{{parts[0]} {parts[1]}}}"
-                )
-                lines.append(f"connect_net [get_nets -quiet {net_name}] [get_pins -quiet bump_{p.reg_lower}/*]")
+                c1 = f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -origin {{{parts[0]} {parts[1]}}}"
+                c2 = f"connect_net [get_nets -quiet {net_name}] [get_pins -quiet bump_{p.reg_lower}/*]"
+                if p.pad_kind == "ANA_DIRECT":
+                    phy_icc2_bumps.extend([c1, c2])
+                else:
+                    lines.extend([c1, c2])
+        if phy_icc2_bumps:
+            lines.append("# PHY-owned chip-top bumps (set PINMUX_SKIP_PHY_PORTS 1 for standalone pinmux subsystem)")
+            lines.append("if {![info exists PINMUX_SKIP_PHY_PORTS] || !$PINMUX_SKIP_PHY_PORTS} {")
+            for stmt in phy_icc2_bumps:
+                lines.append(f"  {stmt}")
+            lines.append("}")
     elif ir.global_cfg.pkg_style == "wire_bond_staggered":
         lines.append("# Staggered dual-ring IO placement")
         lines.append("create_io_ring -name chip_io_ring_outer")
@@ -449,14 +458,14 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
     lines = [
         make_header(ir.spec_sha256, style="hash", extra_lines=["Mandatory post-placement Innovus checks"]).rstrip(),
         "# Complete physical helper creation, supply/POC routing and row placement first.",
-        "# Runs built-in Cadence Common UI (get_db) checks by default; pre-define pinmux_verify {kind args} to override.",
+        "# Runs built-in Cadence Common UI (get_db) checks by default (row verifies placed status; pre-define pinmux_verify to override).",
         "# Starter hints for physical helpers (when pg_in_rtl=false):",
         "#   create_inst -cell <CELL> -inst <INST> -location {x y} -orient <R0|R90|R180|R270>",
         "#   connect_global_net <SUPPLY_NET> -type pg_pin -pin_base_name <PIN> -inst_base_name <INST>",
         'if {![info exists PINMUX_HIER_PREFIX]} { set PINMUX_HIER_PREFIX "" }',
         'if {$PINMUX_HIER_PREFIX ne "" && ![string match "*/" $PINMUX_HIER_PREFIX]} { append PINMUX_HIER_PREFIX "/" }',
         f'if {{![info exists PINMUX_PADRING_INST]}} {{ set PINMUX_PADRING_INST "{ir.global_cfg.padring_inst}" }}',
-        'if {[info procs pinmux_verify] eq ""} {',
+        "if {![llength [info commands pinmux_verify]]} {",
         "  if {![llength [info commands get_db]]} {",
         '    error "Missing Innovus Common UI get_db (run in Innovus Stylus or define custom pinmux_verify)"',
         "  }",
@@ -485,7 +494,15 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
         "        lassign $args bump_name net_name x y",
         "        set objs [get_db bumps $bump_name]",
         "        if {![llength $objs]} { return 0 }",
-        "        return [expr {[get_db [lindex $objs 0] .net.name] eq $net_name}]",
+        "        set obj [lindex $objs 0]",
+        "        if {[get_db $obj .net.name] ne $net_name} { return 0 }",
+        "        set loc [get_db $obj .location]",
+        "        if {[llength $loc] == 1 && [llength [lindex $loc 0]] == 2} { set loc [lindex $loc 0] }",
+        "        if {[llength $loc] == 2} {",
+        "          lassign $loc bx by",
+        "          if {[expr {abs($bx - $x) >= 1e-3 || abs($by - $y) >= 1e-3}]} { return 0 }",
+        "        }",
+        "        return 1",
         "      }",
         "      default { return 0 }",
         "    }",

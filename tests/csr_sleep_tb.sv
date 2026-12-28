@@ -42,6 +42,7 @@ module csr_sleep_tb;
   pinmux_ret_aon aon(
     .clk, .rst_n(por_n), .pmu_save_main(save),
     .pad_gpio1_2_in_o(iso ? 1'b0 : dft_o), .pad_gpio1_2_in_oe(iso ? 1'b0 : dft_oe),
+    .pad_gpio1_2_in_pull(2'b00),
     .pad_gpio1_2_in_hold_en(iso ? 1'b1 : dft_hold),
     .pad_gpio1_2_out_oe(held_oe), .pad_gpio1_2_out_o(held_o), .pad_gpio1_2_out_hold_en(held_rte),
     .pad_gpio1_2_out_pull(held_pull)
@@ -84,7 +85,7 @@ module csr_sleep_tb;
       hold = 1; #2; check_pad(i[2:0]);
       save = 1; #2; iso = 1; #2; check_pad(i[2:0]);
       rst_n = 0; #12; check_pad(i[2:0]);
-      hold = 0; rst_n = 1; #10; iso = 0; #2; save = 0; #2;
+      rst_n = 1; #10; iso = 0; #2; save = 0; #2; hold = 0; #2;
       if (held_oe !== 1 || held_rte !== 0) $fatal(1, "Wake failed");
       rst_n = 0; #12;
     end

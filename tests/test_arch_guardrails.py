@@ -61,8 +61,8 @@ def test_dumb_emitter_ast_guardrails() -> None:
                         and node.args[0].value == "hold"
                     ):
                         violations.append(f"{rel}:{node.lineno}: forbidden .port_name('hold')")
-            elif isinstance(node, ast.Attribute) and node.attr == "effective_csr_tech":
-                violations.append(f"{rel}:{node.lineno}: forbidden attribute '.effective_csr_tech'")
+            elif isinstance(node, ast.Attribute) and node.attr in {"effective_csr_tech", "timing_scenarios"}:
+                violations.append(f"{rel}:{node.lineno}: forbidden attribute '.{node.attr}'")
 
     assert not violations, "Dumb-emitter AST violations:\n" + "\n".join(violations)
 

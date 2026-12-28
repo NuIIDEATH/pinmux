@@ -21,8 +21,10 @@ from pinmux_gen.emitters.pkg_pcb import emit_pkg_pcb
 from pinmux_gen.emitters.pnr import emit_pnr
 from pinmux_gen.emitters.rtl import emit_rtl
 from pinmux_gen.emitters.sdc import emit_sdc
+from pinmux_gen.emitters.sw import emit_sw
 from pinmux_gen.emitters.upf import emit_upf
 from pinmux_gen.emitters.verify import emit_verify
+from pinmux_gen.emitters.wrappers import emit_wrappers
 from pinmux_gen.linter import lint_ir
 from pinmux_gen.parser import parse_spec
 from pinmux_gen.pkg_diff import diff_package
@@ -181,6 +183,7 @@ def _build_seed_spec(path: Path, cfg: dict[str, Any] | None = None) -> Path:
     ws_s.append(SIGNAL_ATTR_COLS)
     for row in [
         ["GPIO0[*]", "gpio0", "IO", 0, "high", "N", "N", "REG_SEL", "pack"],
+        ["AON_STRAP_SIG", "aon_sys", "IO", 0, "high", "N", "N", "REG_SEL", "expand"],
         ["UART0_RX", "uart0", "I", 1, "high", "N", "N", "REG_SEL", "expand"],
         ["UART0_TX", "uart0", "O", "", "high", "N", "N", "REG_SEL", "expand"],
         ["I2C0_SDA", "i2c0", "IO", 1, "high", "N", "Y", "REG_SEL", "expand"],
@@ -255,7 +258,7 @@ def _build_seed_spec(path: Path, cfg: dict[str, Any] | None = None) -> Path:
             strap="boot_sel",
             rst_ie="1",
             rst_oe="0",
-            funcs=["GPIO0[0]"],
+            funcs=["AON_STRAP_SIG"],
             bump_coord=_bc(40, 10),
         ),
         _pin_row(7, "PAD_CNE", "CORNER", "", "NE", "BANK_AON", "", "", "CORNER", "", "", ""),
@@ -502,7 +505,7 @@ def _iter_manifest_paths(obj: Any) -> list[str]:
             out.extend(_iter_manifest_paths(item))
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if k in ("hier_prefix_var", "version"):
+            if k in ("hier_prefix_var", "padring_inst_var", "subst_vars", "strip_markers", "dialects", "version"):
                 continue
             out.extend(_iter_manifest_paths(v))
     return out
@@ -530,9 +533,9 @@ def _assert_cross_tool_symbol_closure(out: Path, ir: Any | None = None) -> None:
             dft_ports.update(pset)
 
     # SDC pin closure & DFT case_analysis boolean check
-    pin_re = re.compile(r"\[get_pins\s+-quiet\s+\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)(?:\\\[.*?\\\])?\]")
+    pin_re = re.compile(r'\[get_pins\s+-quiet\s+"\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)(?:\\\[.*?\\\])?"\]')
     case_re = re.compile(
-        r"set_case_analysis\s+([01])\s+\[get_pins\s+-quiet\s+\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)\]"
+        r'set_case_analysis\s+([01])\s+\[get_pins\s+-quiet\s+"\$\{_pmx_hp\}\*/([A-Za-z_][A-Za-z0-9_]*)"\]'
     )
     dft_modes_sorted = ir.get_dft_modes_sorted() if ir is not None else []
     dft_modes_by_name = {m.mode_name.lower(): m for m in dft_modes_sorted}
@@ -602,6 +605,23 @@ def _assert_cross_tool_symbol_closure(out: Path, ir: Any | None = None) -> None:
     if "connect_supply_net " in upf_txt:
         assert port_hits > 0, "UPF contains connect_supply_net but matched 0 -ports"
 
+    # JasperGold jg_conn_map.csv block/port closure
+    jg_map = out / "verify" / "jg_conn_map.csv"
+    if jg_map.is_file():
+        inst_to_mod: dict[str, str] = {f"u_{m}": m for m in by_mod}
+        padring_mods = [m for m in by_mod if m.startswith("padring_")]
+        if padring_mods:
+            inst_to_mod["u_padring"] = padring_mods[0]
+        for line in jg_map.read_text(encoding="utf-8").splitlines():
+            if line.startswith("CONNECTION,"):
+                parts = line.split(",")
+                assert len(parts) == 6, f"Bad jg_conn_map row: {line}"
+                for blk, sig in ((parts[2], parts[3]), (parts[4], parts[5])):
+                    mod = inst_to_mod.get(blk)
+                    if mod and mod in by_mod:
+                        base_sig = sig.split("[", 1)[0]
+                        assert base_sig in by_mod[mod], f"jg_conn_map unknown port '{blk}.{sig}' (mod {mod})"
+
     # Manifest artifact existence closure
     manifest = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
     for rel in _iter_manifest_paths(manifest.get("artifacts", {})):
@@ -619,12 +639,13 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
 
     ir = parse_spec(spec, tech, None, csr_tech)
     res = lint_ir(ir)
-    if res.errors:
-        return
+    assert not res.errors, f"Unexpected lint errors for {cfg}: {[e.format_line() for e in res.errors]}"
 
     out = work / "out"
     rtl_files = emit_rtl(ir, out)
+    wrap_arts = emit_wrappers(ir, out)
     csr_files = emit_csr_rdl(ir, out)
+    sw_arts = emit_sw(ir, out)
     pnr_files = emit_pnr(ir, out)
     sdc_arts = emit_sdc(ir, out)
     upf_file = emit_upf(ir, out)
@@ -635,7 +656,9 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
         ir,
         out,
         rtl_files=rtl_files,
+        wrappers_artifacts=wrap_arts,
         csr_rdl_files=csr_files,
+        sw_artifacts=sw_arts,
         pnr_files=pnr_files,
         sdc_artifacts=sdc_arts,
         upf_file=upf_file,
@@ -644,7 +667,7 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
         html_file=html_file,
     )
 
-    # I2: Unique artifact paths (case-insensitive) including SDC & verify artifacts
+    # I2: Unique artifact paths (case-insensitive) including SDC, wrappers, SW & verify artifacts
     sdc_paths = [
         sdc_arts["func_base"],
         sdc_arts["exceptions"],
@@ -656,10 +679,21 @@ def test_invariant_valid_switch_matrix_closure(tmp_path_factory: Any, cfg: dict[
         *ver_arts["formal_dft"].values(),
         ver_arts["smoke_tb"],
         ver_arts["safety_assertions"],
+        ver_arts["jg_conn"],
+        ver_arts["jg_conn_map"],
+        ver_arts["jg_fpv"],
+        ver_arts["jg_superlint"],
     ]
+    wrap_paths = [
+        wrap_arts["ref_top"],
+        *wrap_arts["domain_wrappers"].values(),
+    ]
+    sw_paths = [sw_arts["c_header"], sw_arts["dtsi"]]
     all_written = [
         *rtl_files,
+        *wrap_paths,
         *csr_files.values(),
+        *sw_paths,
         *pnr_files,
         *sdc_paths,
         upf_file,
@@ -737,7 +771,9 @@ def test_invariant_adversarial_never_crashes_or_hangs(
     if not res.errors:
         out = work / "out"
         rtl_files = emit_rtl(ir, out)
+        wrap_arts = emit_wrappers(ir, out)
         csr_files = emit_csr_rdl(ir, out)
+        sw_arts = emit_sw(ir, out)
         pnr_files = emit_pnr(ir, out)
         sdc_arts = emit_sdc(ir, out)
         upf_file = emit_upf(ir, out)
@@ -748,7 +784,9 @@ def test_invariant_adversarial_never_crashes_or_hangs(
             ir,
             out,
             rtl_files=rtl_files,
+            wrappers_artifacts=wrap_arts,
             csr_rdl_files=csr_files,
+            sw_artifacts=sw_arts,
             pnr_files=pnr_files,
             sdc_artifacts=sdc_arts,
             upf_file=upf_file,

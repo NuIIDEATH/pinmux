@@ -14,7 +14,14 @@ def check(out: Path, sim: str = "auto") -> None:
     rtl = out.resolve() / "rtl"
     csr = out.resolve() / "csr/pinmux_csr_main_ns/rtl"
     if sim == "auto":
-        sim = "verilator" if shutil.which("verilator") else ("xrun" if shutil.which("xrun") else "verilator")
+        if shutil.which("verilator"):
+            sim = "verilator"
+        elif shutil.which("xrun"):
+            sim = "xrun"
+        else:
+            raise SystemExit("No supported simulator found on PATH (need verilator or xrun)")
+    elif shutil.which(sim) is None:
+        raise SystemExit(f"Requested simulator '{sim}' not found on PATH")
     with TemporaryDirectory() as tmp:
         work = Path(tmp)
         stub = work / "io.sv"

@@ -173,7 +173,9 @@ def _poc_net_sides(ir: PinmuxIR, bnet: BankPocNet) -> tuple[str, set[str]]:
     drv_side = bnet.driver_side
     sink_sides: set[str] = set()
     for p in ir.pads:
-        if p.io_bank != bnet.io_bank or not p.side:
+        if p.io_bank != bnet.io_bank or not p.side or p.is_dual_pad_secondary:
+            continue
+        if p.pad_kind == "ANA_CELL" and ir.tech.target == "fpga" and ir.tech.fpga_analog_mode == "omit":
             continue
         cd = ir.tech.io_cells.get(p.cell_type)
         if cd and bnet.net_suffix in cd.bank_net_sinks.values():
@@ -255,7 +257,10 @@ def _resolve_iso_signal(ir: PinmuxIR, p: Pad) -> str:
     if p.iso_ctrl:
         return to_sv_ident(p.iso_ctrl)
     dom_stem = p.power_domain.lower().removeprefix("pd_")
-    return ir.global_cfg.iso_ctrl_pattern.format(domain_lower=dom_stem)
+    try:
+        return ir.global_cfg.iso_ctrl_pattern.format(domain_lower=dom_stem)
+    except (KeyError, ValueError, IndexError) as exc:
+        raise ValueError(f"Invalid iso_ctrl_pattern {ir.global_cfg.iso_ctrl_pattern!r}: {exc}") from exc
 
 
 def _unique_dft_en_idents(ir: PinmuxIR) -> list[str]:

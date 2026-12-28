@@ -102,7 +102,8 @@ class SpecDiffResult:
                 continue
             lines.extend(["", title, "", "| Subject | Field | Detail |", "| :--- | :--- | :--- |"])
             for c in items:
-                lines.append(f"| `{c.subject}` | `{c.field}` | {c.detail} |")
+                detail_esc = c.detail.replace("|", "\\|")
+                lines.append(f"| `{c.subject}` | `{c.field}` | {detail_esc} |")
         return "\n".join(lines)
 
 
@@ -118,6 +119,10 @@ def diff_specs(
     """Compare two pinmux specifications (.xlsx or .yaml) and categorize ECO/ABI impact."""
     old_ir = parse_spec(old_spec, tech_path, reg_layout_path, csr_tech_path, pkg_variant=pkg_variant)
     new_ir = parse_spec(new_spec, tech_path, reg_layout_path, csr_tech_path, pkg_variant=pkg_variant)
+    for tag, ir_obj in (("old", old_ir), ("new", new_ir)):
+        if ir_obj.parse_errors:
+            msgs = "; ".join(f"{c} ({loc}): {m}" for c, loc, m in ir_obj.parse_errors)
+            raise ValueError(f"Failed to parse {tag} spec: {msgs}")
     old_d = elaborate_design(old_ir)
     new_d = elaborate_design(new_ir)
 
@@ -207,13 +212,23 @@ def diff_specs(
                             f"Func{fi} reassigned {old_sig!r} -> {np.funcs.get(fi)!r}",
                         )
 
-        # RTL cell / kind / role changes
-        for fld in ("pad_kind", "cell_type", "pad_role", "analog_sig", "strap_sig"):
+        # RTL cell / kind / role / reset-functional changes
+        for fld in (
+            "pad_kind",
+            "cell_type",
+            "pad_role",
+            "analog_sig",
+            "strap_sig",
+            "rst_func_idx",
+            "rst_ie",
+            "rst_oe",
+            "rst_ana_en",
+        ):
             ov, nv = getattr(op, fld), getattr(np, fld)
             if ov != nv:
                 _add("rtl_interface", name, fld, ov, nv, f"{fld} changed {ov!r} -> {nv!r}")
 
-        # Physical / Low-power / Package changes
+        # Physical / Low-power / Package / reset-electrical changes
         for fld in (
             "power_domain",
             "hold_ctrl",
@@ -228,27 +243,40 @@ def diff_specs(
             "ring_row",
             "ring_order",
             "diff_pair",
+            "rst_pull",
+            "rst_ds",
+            "rst_smt",
+            "rst_sr",
         ):
             ov, nv = getattr(op, fld), getattr(np, fld)
             if ov != nv:
                 _add("physical_lp", name, fld, ov, nv, f"{fld} changed {ov!r} -> {nv!r}")
 
-    # IN_MUX ABI checks
+    # IN_MUX ABI & RTL checks
     old_im = {k: v for k, v in old_ir.in_muxes.items() if v.multi_src_mode == "REG_SEL"}
     new_im = {k: v for k, v in new_ir.in_muxes.items() if v.multi_src_mode == "REG_SEL"}
     for sig in sorted(old_im.keys() | new_im.keys()):
         oim, nim = old_im.get(sig), new_im.get(sig)
         if oim is not None and nim is None:
             _add("abi_breaking", oim.reg_name, "in_mux", oim.reg_offset, None, f"IN_MUX register removed for {sig}")
+        elif oim is None and nim is not None:
+            _add(
+                "rtl_interface",
+                nim.reg_name,
+                "in_mux",
+                None,
+                f"{nim.csr_group}@0x{nim.reg_offset or 0:X}",
+                f"IN_MUX register added for {sig} ({nim.csr_group}@0x{nim.reg_offset or 0:X})",
+            )
         elif oim is not None and nim is not None:
             if oim.csr_group != nim.csr_group or oim.reg_offset != nim.reg_offset:
                 _add(
                     "abi_breaking",
                     nim.reg_name,
                     "reg_offset",
-                    f"{oim.csr_group}@0x{oim.reg_offset:X}",
-                    f"{nim.csr_group}@0x{nim.reg_offset:X}",
-                    f"IN_MUX offset changed {oim.csr_group}@0x{oim.reg_offset:X} -> {nim.csr_group}@0x{nim.reg_offset:X}",
+                    f"{oim.csr_group}@0x{oim.reg_offset or 0:X}",
+                    f"{nim.csr_group}@0x{nim.reg_offset or 0:X}",
+                    f"IN_MUX offset changed {oim.csr_group}@0x{oim.reg_offset or 0:X} -> {nim.csr_group}@0x{nim.reg_offset or 0:X}",
                 )
             o_srcs = [(s.sel_idx, s.pad_name) for s in oim.sources]
             n_srcs = [(s.sel_idx, s.pad_name) for s in nim.sources]
@@ -261,14 +289,28 @@ def diff_specs(
                     n_srcs,
                     f"IN_MUX source indices changed {o_srcs} -> {n_srcs}",
                 )
+            if oim.rst_sel_idx != nim.rst_sel_idx:
+                _add(
+                    "rtl_interface",
+                    nim.reg_name,
+                    "rst_sel_idx",
+                    oim.rst_sel_idx,
+                    nim.rst_sel_idx,
+                    f"IN_MUX reset selection changed {oim.rst_sel_idx} -> {nim.rst_sel_idx}",
+                )
 
-    # Signal attribute changes
-    for sig in sorted(old_ir.signal_attrs.keys() & new_ir.signal_attrs.keys()):
-        oa, na = old_ir.signal_attrs[sig], new_ir.signal_attrs[sig]
-        for fld in ("dir", "is_clock", "is_od", "port_style", "multi_src_mode", "idle_val"):
-            ov, nv = getattr(oa, fld), getattr(na, fld)
-            if ov != nv:
-                _add("rtl_interface", f"signal:{sig}", fld, ov, nv, f"{fld} changed {ov!r} -> {nv!r}")
+    # Signal attribute changes (union: additions, removals, and field edits)
+    for sig in sorted(old_ir.signal_attrs.keys() | new_ir.signal_attrs.keys()):
+        oa, na = old_ir.signal_attrs.get(sig), new_ir.signal_attrs.get(sig)
+        if oa is None and na is not None:
+            _add("rtl_interface", f"signal:{sig}", "signal", None, na.dir, f"Signal '{sig}' added (dir={na.dir})")
+        elif oa is not None and na is None:
+            _add("rtl_interface", f"signal:{sig}", "signal", oa.dir, None, f"Signal '{sig}' removed (was dir={oa.dir})")
+        elif oa is not None and na is not None:
+            for fld in ("dir", "oe_pol", "owner_ip", "is_clock", "is_od", "port_style", "multi_src_mode", "idle_val"):
+                ov, nv = getattr(oa, fld), getattr(na, fld)
+                if ov != nv:
+                    _add("rtl_interface", f"signal:{sig}", fld, ov, nv, f"{fld} changed {ov!r} -> {nv!r}")
 
     # IO Bank supply / VSEL changes
     for bname in sorted(old_ir.io_banks.keys() | new_ir.io_banks.keys()):
@@ -305,8 +347,14 @@ def diff_specs(
                 if ov != nv:
                     _add("rtl_interface", f"dft_mode:{mname}", fld, ov, nv, f"{fld} changed {ov!r} -> {nv!r}")
 
-    old_dp = {(d.mode_name, d.pad_name): (d.dft_role, d.dft_sig) for d in old_ir.dft_pin_maps}
-    new_dp = {(d.mode_name, d.pad_name): (d.dft_role, d.dft_sig) for d in new_ir.dft_pin_maps}
+    old_dp = {
+        (d.mode_name, d.pad_name): (d.dft_role, d.dft_sig, tuple(sorted(d.attr_override.items())))
+        for d in old_ir.dft_pin_maps
+    }
+    new_dp = {
+        (d.mode_name, d.pad_name): (d.dft_role, d.dft_sig, tuple(sorted(d.attr_override.items())))
+        for d in new_ir.dft_pin_maps
+    }
     for key in sorted(old_dp.keys() | new_dp.keys()):
         if old_dp.get(key) != new_dp.get(key):
             _add(
@@ -316,6 +364,40 @@ def diff_specs(
                 old_dp.get(key),
                 new_dp.get(key),
                 f"DFT pin map changed {old_dp.get(key)!r} -> {new_dp.get(key)!r}",
+            )
+
+    # 00_Global config changes
+    old_g = old_ir.global_cfg.model_dump()
+    new_g = new_ir.global_cfg.model_dump()
+    rtl_global_keys = {
+        "chip_name",
+        "split_by_domain",
+        "split_by_side",
+        "pg_in_rtl",
+        "dft_bypass_gen",
+        "default_oe_pol",
+        "max_func_num",
+        "reg_addr_step",
+    }
+    for gk in sorted(old_g.keys() | new_g.keys()):
+        if old_g.get(gk) != new_g.get(gk):
+            cat = "rtl_interface" if gk in rtl_global_keys else "physical_lp"
+            _add(
+                cat, "global", gk, old_g.get(gk), new_g.get(gk), f"{gk} changed {old_g.get(gk)!r} -> {new_g.get(gk)!r}"
+            )
+
+    # 06_TimingModes changes
+    old_tm = {(t.scenario_name, t.pad_name): (t.lock_func, t.lock_inmux_pad) for t in old_ir.timing_scenarios}
+    new_tm = {(t.scenario_name, t.pad_name): (t.lock_func, t.lock_inmux_pad) for t in new_ir.timing_scenarios}
+    for key in sorted(old_tm.keys() | new_tm.keys()):
+        if old_tm.get(key) != new_tm.get(key):
+            _add(
+                "physical_lp",
+                f"timing:{key[0]}/{key[1]}",
+                "lock",
+                old_tm.get(key),
+                new_tm.get(key),
+                f"Timing lock changed {old_tm.get(key)!r} -> {new_tm.get(key)!r}",
             )
 
     return res

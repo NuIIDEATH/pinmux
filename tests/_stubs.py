@@ -45,6 +45,8 @@ endmodule
 module PANALOG_ESD_1V8 (inout wire PAD, inout wire AIO);
 `ifndef VERILATOR
   tran u_esd (PAD, AIO);
+`else
+  assign AIO = PAD;
 `endif
 endmodule
 module PVDD2DGZ_H (); endmodule

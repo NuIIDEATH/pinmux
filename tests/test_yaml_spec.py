@@ -93,7 +93,7 @@ def test_excel_yaml_excel_roundtrip_is_byte_identical_in_all_outputs(tmp_path: P
     assert snap_orig == snap_rt
 
     # All hardware/tool deliverables (excluding spec_sha256 banner line) must be 100% identical
-    for subdir in ("rtl", "csr", "pnr", "sdc", "upf", "verify", "pkg_pcb"):
+    for subdir in ("rtl", "wrappers", "csr", "sw", "pnr", "sdc", "upf", "verify", "pkg_pcb", "html"):
         orig_files = sorted(f for f in (out_orig / subdir).rglob("*") if f.is_file())
         yaml_files = sorted(f for f in (out_yaml / subdir).rglob("*") if f.is_file())
         rt_files = sorted(f for f in (out_rt / subdir).rglob("*") if f.is_file())

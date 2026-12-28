@@ -309,7 +309,7 @@ def build_320pin_soc_spec(path: Path) -> Path:
             )
             alt_idx += 1
 
-    # 16 I2C OD pads: 8 native OD (soft-ret KEEP) + 8 virtual OD
+    # 16 I2C OD pads: 8 native OD (soft-ret KEEP) + 8 native OD on BANK_MAIN_1V8
     for i in range(8):
         _add(
             f"PAD_I2C_NAT_{i}",

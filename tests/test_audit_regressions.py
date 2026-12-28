@@ -59,7 +59,6 @@ def _make_minimal_wb() -> openpyxl.Workbook:
     ws0.append(["Key", "Value", "Description"])
     for k, v in [
         ("chip_name", "audit_soc"),
-        ("reg_width", 32),
         ("reg_addr_step", 4),
         ("max_func_num", 4),
         ("split_by_domain", "true"),
@@ -113,7 +112,7 @@ def _make_minimal_wb() -> openpyxl.Workbook:
     ws2.append(["Signal_Name", "Dir", "Is_Clock", "Is_OD", "Idle_Val", "Multi_Src_Mode", "Owner_IP", "Port_Style"])
 
     ws3 = wb.create_sheet("03_DftModes")
-    ws3.append(["Mode_Name", "Priority", "Enable_Expr", "Force_Ana_Off", "Default_Unused_Policy"])
+    ws3.append(["Mode_Name", "Priority", "Enable_Expr", "Force_Ana_Off", "Unused_Pad_Policy"])
 
     ws4 = wb.create_sheet("04_DftPinMap")
     ws4.append(["Mode_Name", "Pad_Name", "Dft_Role", "Dft_Sig", "Attr_Override"])
@@ -132,8 +131,8 @@ def _make_minimal_wb() -> openpyxl.Workbook:
         ]
     )
 
-    ws6 = wb.create_sheet("06_TimingScenarios")
-    ws6.append(["Scenario_Name", "Pad_Name", "Force_Func", "Comment"])
+    ws6 = wb.create_sheet("06_TimingModes")
+    ws6.append(["Scenario_Name", "Pad_Name", "Lock_Func", "Lock_InMux_Pad", "Comment"])
     return wb
 
 

@@ -322,7 +322,13 @@ def _emit_core(design: ElaboratedDesign, dom: DomainInfo, ir: PinmuxIR | None = 
         warl_names = set(warl_map.keys())
         fb = rp.static_fallbacks
         fs_port = _cfg_port_name(ir, pl, "func_sel") if "func_sel" in warl_names else f"{fs_w}'d{p.rst_func_idx}"
-        ana_port = _cfg_port_name(ir, pl, "ana_en") if "ana_en" in warl_names else fb["ana_en"]
+        is_mode_entry_pad = any(dm.dft_role == "MODE_ENTRY" for dm in p.dft_mappings)
+        if is_mode_entry_pad:
+            if "ana_en" in warl_names:
+                unused_inputs.append(_cfg_port_name(ir, pl, "ana_en"))
+            ana_port = "1'b0"
+        else:
+            ana_port = _cfg_port_name(ir, pl, "ana_en") if "ana_en" in warl_names else fb["ana_en"]
 
         body.append(f"  // ---- Pad: {p.pad_name} ({p.cell_type}, has_mux={p.has_mux}) ----")
 
@@ -629,7 +635,15 @@ def _append_ie_oe_ovr(
         else:
             body.append(f"  assign {pl}_core_ie = {raw_ie};")
 
-    if "oe_ovr_en" in warl_names and "oe_ovr_val" in warl_names:
+    if is_mode_entry:
+        if "oe_ovr_en" in warl_names:
+            unused_inputs.append(_cfg_port_name(ir, pl, "oe_ovr_en"))
+        if "oe_ovr_val" in warl_names:
+            unused_inputs.append(_cfg_port_name(ir, pl, "oe_ovr_val"))
+        body.append(f"  assign {pl}_core_oe = 1'b0;")
+        if raw_oe not in ("1'b0", "1'b1"):
+            unused_inputs.append(raw_oe)
+    elif "oe_ovr_en" in warl_names and "oe_ovr_val" in warl_names:
         en_p = _cfg_port_name(ir, pl, "oe_ovr_en")
         val_p = _cfg_port_name(ir, pl, "oe_ovr_val")
         body.append(f"  assign {pl}_core_oe = {en_p} ? {val_p} : ({raw_oe});")

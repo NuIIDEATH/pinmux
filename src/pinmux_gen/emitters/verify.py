@@ -375,7 +375,11 @@ endmodule : pinmux_safety_assertions
 
 def _emit_smoke_tb(design: ElaboratedDesign, ir: PinmuxIR) -> str:
     """Emit self-checking smoke testbench around wrappers/pinmux_ref_top.sv."""
-    hdr = make_header(ir.spec_sha256, style="slash", extra_lines=["Self-checking smoke testbench for pinmux_ref_top"])
+    hdr = make_header(
+        ir.spec_sha256,
+        style="slash",
+        extra_lines=["Self-checking smoke testbench for pinmux_ref_top", "Requires: wrappers/pinmux_ref_top.sv"],
+    )
     rtl_files = render_rtl(design, ir)
     paths = design.symbols.artifact_paths
     core_mods = [_parse_module_ports(rtl_files[paths[f"rtl:core:{d.name}"]]) for d in ir.domains]
@@ -392,6 +396,7 @@ def _emit_smoke_tb(design: ElaboratedDesign, ir: PinmuxIR) -> str:
 
     decls: list[str] = []
     conns: list[str] = []
+    output_names: list[str] = []
     has_rst_n = False
     for idx, p in enumerate(top_ports):
         w = f" {p.width}" if p.width else ""
@@ -402,10 +407,14 @@ def _emit_smoke_tb(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                 has_rst_n = True
         elif p.direction == "output":
             decls.append(f"  logic{w} {p.name};")
+            output_names.append(p.name)
         else:
             decls.append(f"  wire{w} {p.name};")
         comma = "," if idx < len(top_ports) - 1 else ""
         conns.append(f"    .{p.name}({p.name}){comma}")
+    if output_names:
+        decls.append("  logic _unused_ok;")
+        decls.append(f"  assign _unused_ok = &{{1'b0, {', '.join(output_names)}}};")
 
     # Pick a representative digital output pad (non-MODE_ENTRY, Func0 output) for live toggle check
     toggle_sig_o = ""
@@ -448,7 +457,13 @@ def _emit_smoke_tb(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         checks.append("    #5;")
     if toggle_sig_o and toggle_pad:
         if toggle_fs_cfg:
-            checks.append(f"    {toggle_fs_cfg} = {toggle_fs_idx};")
+            fs_port_obj = next((tp for tp in top_ports if tp.name == toggle_fs_cfg), None)
+            fs_w = 1
+            if fs_port_obj and fs_port_obj.width:
+                wm = re.match(r"\[(\d+):(\d+)\]", fs_port_obj.width)
+                if wm:
+                    fs_w = abs(int(wm.group(1)) - int(wm.group(2))) + 1
+            checks.append(f"    {toggle_fs_cfg} = {fs_w}'d{toggle_fs_idx};")
         checks.extend(
             [
                 f"    {toggle_sig_o} = 1'b0;",
@@ -512,6 +527,8 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
             conds.append(f"u_pinmux_ret_aon.{rp_obj.save_port} == 0")
         if rp_obj.needs_soft_ret:
             conds.append(f"u_pinmux_ret_aon.{pad_reg_lower}_soft_hold_en == 0")
+        if rp_obj.emulate_rte:
+            conds.append(f"u_pinmux_ret_aon.{pad_reg_lower}_in_hold_en == 0")
         return conds
 
     # Functional pad connectivity checks
@@ -546,6 +563,7 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                 base_conds.append(f"{dft_inst}.{ident} == {val}")
 
             in_mux_conds: list[str] = []
+            in_mux_unreachable = False
             im = ir.in_muxes.get(sig_name)
             if im and im.multi_src_mode == "REG_SEL":
                 src = next((s for s in im.sources if s.pad_name == p.pad_name and s.func_idx == f_idx), None)
@@ -562,10 +580,18 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                     if hi_pad is None:
                         continue
                     hi_rp = design.pad_by_name[hi.pad_name]
-                    if hi_pad.has_mux and "func_sel" in dict(hi_rp.warl_fields):
-                        hi_core = f"u_{hi_rp.core_module}"
+                    hi_warl = dict(hi_rp.warl_fields)
+                    hi_core = f"u_{hi_rp.core_module}"
+                    if hi_pad.has_mux and "func_sel" in hi_warl:
                         hi_fs = pat.format(reg_lower=hi_pad.reg_lower, field_lower="func_sel")
                         in_mux_conds.append(f"{hi_core}.{hi_fs} != {hi.func_idx}")
+                    elif "ie_ovr_en" in hi_warl and "ie_ovr_val" in hi_warl:
+                        hi_ie_en = pat.format(reg_lower=hi_pad.reg_lower, field_lower="ie_ovr_en")
+                        hi_ie_val = pat.format(reg_lower=hi_pad.reg_lower, field_lower="ie_ovr_val")
+                        in_mux_conds.append(f"{hi_core}.{hi_ie_en} == 1 && {hi_core}.{hi_ie_val} == 0")
+                    elif hi_pad.rst_ie != "0":
+                        in_mux_unreachable = True
+                        break
 
             ip_ports = _ip_ports_for_signal(sig_name, attr.dir, attr.port_style)
             oe_port = next((x for x in ip_ports if _OE_PORT_RE.search(x)), None)
@@ -591,7 +617,7 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                         cond_expr,
                     )
                 elif _I_PORT_RE.search(ip_p):
-                    if "ie_ovr_en" not in warl_map and p.rst_ie == "0":
+                    if in_mux_unreachable or ("ie_ovr_en" not in warl_map and p.rst_ie == "0"):
                         continue
                     in_conds = [*base_conds, *in_mux_conds]
                     if "ie_ovr_en" in warl_map:
@@ -606,71 +632,73 @@ def _emit_jg_conn_map_csv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
                         cond_expr,
                     )
 
-    # DFT bypass connectivity checks
-    mode_map = {m.mode_name: m for m in ir.dft_modes}
-    for dm in ir.dft_pin_maps:
-        if dm.dft_role not in ("SCAN_CLK", "SCAN_RST", "SCAN_IN", "SCAN_OUT", "SCAN_BI", "MODE_ENTRY"):
-            continue
-        p = ir.get_pad(dm.pad_name)
-        if not p or p.is_dual_pad_secondary:
-            continue
-        rp = design.pad_by_name[p.pad_name]
-        dft_inst = f"u_{rp.dft_bypass_module}"
-        aon_conds = _aon_pass_conds(rp, p.reg_lower)
-        dft_case = dft_cases_by_mode.get(dm.mode_name)
-        if dft_case is not None and dft_case.assignments:
-            dft_conds = [f"{dft_inst}.{pin_pat.split('/')[-1]} == {val}" for pin_pat, val in dft_case.assignments]
-        else:
-            m_obj = mode_map.get(dm.mode_name)
-            dft_conds = [m_obj.enable_expr] if m_obj and m_obj.enable_expr else []
-        cond_list = [*aon_conds, *dft_conds]
-        cond_expr = " && ".join(cond_list) if cond_list else "1"
-        sig_id = to_sv_ident(dm.dft_sig) if dm.dft_sig else p.reg_lower
-        if dm.dft_role == "SCAN_BI":
-            _write_conn(
-                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_in",
-                padring_inst,
-                p.pad_name,
-                dft_inst,
-                f"{sig_id}_i",
-                cond_expr,
-            )
-            _write_conn(
-                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_out",
-                dft_inst,
-                f"{sig_id}_o",
-                padring_inst,
-                p.pad_name,
-                f"{cond_expr} && {dft_inst}.{sig_id}_oe == 1",
-            )
-        elif dm.dft_role == "SCAN_OUT":
-            _write_conn(
-                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
-                dft_inst,
-                sig_id,
-                padring_inst,
-                p.pad_name,
-                cond_expr,
-            )
-        else:
-            _write_conn(
-                f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
-                padring_inst,
-                p.pad_name,
-                dft_inst,
-                sig_id,
-                cond_expr,
-            )
+    # DFT bypass connectivity checks (skip in port_hook mode where DFT muxes are inserted at netlist stage)
+    if ir.global_cfg.dft_bypass_gen != "port_hook":
+        mode_map = {m.mode_name: m for m in ir.dft_modes}
+        for dm in ir.dft_pin_maps:
+            if dm.dft_role not in ("SCAN_CLK", "SCAN_RST", "SCAN_IN", "SCAN_OUT", "SCAN_BI", "MODE_ENTRY"):
+                continue
+            p = ir.get_pad(dm.pad_name)
+            if not p or p.is_dual_pad_secondary:
+                continue
+            rp = design.pad_by_name[p.pad_name]
+            dft_inst = f"u_{rp.dft_bypass_module}"
+            aon_conds = _aon_pass_conds(rp, p.reg_lower)
+            dft_case = dft_cases_by_mode.get(dm.mode_name)
+            if dft_case is not None and dft_case.assignments:
+                dft_conds = [f"{dft_inst}.{pin_pat.split('/')[-1]} == {val}" for pin_pat, val in dft_case.assignments]
+            else:
+                m_obj = mode_map.get(dm.mode_name)
+                dft_conds = [m_obj.enable_expr] if m_obj and m_obj.enable_expr else []
+            cond_list = [*aon_conds, *dft_conds]
+            cond_expr = " && ".join(cond_list) if cond_list else "1"
+            sig_id = to_sv_ident(dm.dft_sig) if dm.dft_sig else p.reg_lower
+            if dm.dft_role == "SCAN_BI":
+                _write_conn(
+                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_in",
+                    padring_inst,
+                    p.pad_name,
+                    dft_inst,
+                    f"{sig_id}_i",
+                    cond_expr,
+                )
+                _write_conn(
+                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_scan_bi_out",
+                    dft_inst,
+                    f"{sig_id}_o",
+                    padring_inst,
+                    p.pad_name,
+                    f"{cond_expr} && {dft_inst}.{sig_id}_oe == 1",
+                )
+            elif dm.dft_role == "SCAN_OUT":
+                _write_conn(
+                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
+                    dft_inst,
+                    sig_id,
+                    padring_inst,
+                    p.pad_name,
+                    cond_expr,
+                )
+            else:
+                _write_conn(
+                    f"dft_{dm.mode_name.lower()}_{p.reg_lower}_{dm.dft_role.lower()}",
+                    padring_inst,
+                    p.pad_name,
+                    dft_inst,
+                    sig_id,
+                    cond_expr,
+                )
     return buf.getvalue()
 
 
 def _emit_jg_conn(design: ElaboratedDesign, ir: PinmuxIR) -> str:
     """Emit JasperGold Connectivity App script (verify/jg_conn.tcl) loading jg_conn_map.csv."""
-    hdr = make_header(
-        ir.spec_sha256,
-        style="hash",
-        extra_lines=["JasperGold Connectivity App script (loads verify/jg_conn_map.csv)"],
-    )
+    extra = ["JasperGold Connectivity App script (loads verify/jg_conn_map.csv)"]
+    if ir.global_cfg.dft_bypass_gen == "port_hook":
+        extra.append(
+            "NOTE: dft_bypass_gen=port_hook omits RTL DFT rules; add netlist DFT connectivity rules after scan insertion"
+        )
+    hdr = make_header(ir.spec_sha256, style="hash", extra_lines=extra)
     lines = [
         hdr.rstrip(),
         'set _pmx_verify_dir [expr {[info exists PINMUX_VERIFY_DIR] && $PINMUX_VERIFY_DIR ne "" ? [string trimright $PINMUX_VERIFY_DIR /] : "verify"}]',
@@ -702,10 +730,16 @@ def _emit_jg_fpv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         hdr.rstrip(),
         'set _pmx_rtl_dir [expr {[info exists PINMUX_RTL_DIR] && $PINMUX_RTL_DIR ne "" ? [string trimright $PINMUX_RTL_DIR /] : "rtl"}]',
         'set _pmx_verify_dir [expr {[info exists PINMUX_VERIFY_DIR] && $PINMUX_VERIFY_DIR ne "" ? [string trimright $PINMUX_VERIFY_DIR /] : "verify"}]',
-        'set _pmx_fpv_top [expr {[info exists PINMUX_FPV_TOP] && $PINMUX_FPV_TOP ne "" ? $PINMUX_FPV_TOP : "pinmux_top"}]',
+        'set _pmx_wrappers_dir [expr {[info exists PINMUX_WRAPPERS_DIR] && $PINMUX_WRAPPERS_DIR ne "" ? [string trimright $PINMUX_WRAPPERS_DIR /] : "wrappers"}]',
+        'set _pmx_fpv_top [expr {[info exists PINMUX_FPV_TOP] && $PINMUX_FPV_TOP ne "" ? $PINMUX_FPV_TOP : "pinmux_ref_top"}]',
         "",
-        "# Instantiate or bind pinmux_safety_assertions inside ${PINMUX_FPV_TOP} (e.g. via SV bind file)",
-        f"analyze -sv12 +define+FORMAL {file_items}",
+        "# Instantiate or bind pinmux_safety_assertions inside ${PINMUX_FPV_TOP} (e.g. via SV bind file).",
+        "# When targeting pinmux_ref_top, also supply padring + behavioral IO cell stubs.",
+        'if {$_pmx_fpv_top eq "pinmux_ref_top"} {',
+        f'  analyze -sv12 +define+FORMAL {file_items} "${{_pmx_wrappers_dir}}/pinmux_ref_top.sv"',
+        "} else {",
+        f"  analyze -sv12 +define+FORMAL {file_items}",
+        "}",
         'elaborate -top "${_pmx_fpv_top}"',
         "clock -none",
         "reset -none",
@@ -717,7 +751,7 @@ def _emit_jg_fpv(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         [
             "prove -all",
             "report -summary",
-            "unset -nocomplain _pmx_rtl_dir _pmx_verify_dir _pmx_fpv_top",
+            "unset -nocomplain _pmx_rtl_dir _pmx_verify_dir _pmx_wrappers_dir _pmx_fpv_top",
         ]
     )
     return "\n".join(lines) + "\n"
@@ -740,11 +774,16 @@ def _emit_jg_superlint(design: ElaboratedDesign, ir: PinmuxIR) -> str:
     lines = [
         hdr.rstrip(),
         'set _pmx_rtl_dir [expr {[info exists PINMUX_RTL_DIR] && $PINMUX_RTL_DIR ne "" ? [string trimright $PINMUX_RTL_DIR /] : "rtl"}]',
-        'set _pmx_sl_top [expr {[info exists PINMUX_SUPERLINT_TOP] && $PINMUX_SUPERLINT_TOP ne "" ? $PINMUX_SUPERLINT_TOP : "pinmux_top"}]',
+        'set _pmx_wrappers_dir [expr {[info exists PINMUX_WRAPPERS_DIR] && $PINMUX_WRAPPERS_DIR ne "" ? [string trimright $PINMUX_WRAPPERS_DIR /] : "wrappers"}]',
+        'set _pmx_sl_top [expr {[info exists PINMUX_SUPERLINT_TOP] && $PINMUX_SUPERLINT_TOP ne "" ? $PINMUX_SUPERLINT_TOP : "pinmux_ref_top"}]',
         "",
         "check_superlint -init",
         "config_rtlds -rule -enable -domain {LINT}",
-        f"analyze -sv12 {file_items}",
+        'if {$_pmx_sl_top eq "pinmux_ref_top"} {',
+        f'  analyze -sv12 {file_items} "${{_pmx_wrappers_dir}}/pinmux_ref_top.sv"',
+        "} else {",
+        f"  analyze -sv12 {file_items}",
+        "}",
         'elaborate -top "${_pmx_sl_top}"',
         "clock -none",
         "reset -none",
@@ -752,6 +791,6 @@ def _emit_jg_superlint(design: ElaboratedDesign, ir: PinmuxIR) -> str:
         "# Optional targeted waiver example (valid JasperGold SuperLint syntax):",
         '# check_superlint -waiver -add -tag LAT_NR_BLAS -module pinmux_ret_aon -comment "Intentional clockless AON retention latch"',
         "check_superlint -report -summary",
-        "unset -nocomplain _pmx_rtl_dir _pmx_sl_top",
+        "unset -nocomplain _pmx_rtl_dir _pmx_wrappers_dir _pmx_sl_top",
     ]
     return "\n".join(lines) + "\n"

@@ -920,6 +920,14 @@ def _check_dual_pad_rules(ir: PinmuxIR, res: LintResult) -> None:
                     )
 
 
+_VOLT_RE = re.compile(r"^(\d+(?:\.\d+)?)\s*v(?:_tol)?$", re.IGNORECASE)
+
+
+def _parse_voltage_v(raw: str) -> float | None:
+    m = _VOLT_RE.fullmatch(raw.strip())
+    return float(m.group(1)) if m else None
+
+
 def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
     _check_libraries(ir, res)
     ds_field_w = get_reg_field_width(ir.reg_layout, "DS", 3)
@@ -985,20 +993,28 @@ def _check_tech_and_voltage(ir: PinmuxIR, res: LintResult) -> None:
                 f"IO_Voltage '{p.io_voltage}' not supported by Cell_Type '{p.cell_type}' ({cell_def.voltages})",
             )
 
-        if p.ext_max_voltage and p.ext_max_voltage != p.io_voltage:
-            tol_ok = (
-                "ANY" in cell_def.voltages
-                or p.ext_max_voltage in cell_def.voltages
-                or f"{p.ext_max_voltage}_TOL" in cell_def.voltages
-            )
-            if not (cell_def.fail_safe and tol_ok):
+        if p.ext_max_voltage:
+            ext_v = _parse_voltage_v(p.ext_max_voltage)
+            if ext_v is None:
                 res.add_error(
-                    "E_EXT_VOLTAGE_UNSAFE",
+                    "E_ENUM_INVALID",
                     _pad_loc(p),
-                    f"Ext_Max_Voltage '{p.ext_max_voltage}' exceeds IO_Voltage '{p.io_voltage}', "
-                    f"requiring fail_safe=true and voltage tolerance in Cell_Type '{p.cell_type}' "
-                    f"(fail_safe={cell_def.fail_safe}, voltages={cell_def.voltages})",
+                    f"Invalid Ext_Max_Voltage '{p.ext_max_voltage}' (expected format like 1.8V, 3.3V, 5V)",
                 )
+            else:
+                io_v = _parse_voltage_v(p.io_voltage)
+                if io_v is not None and ext_v > io_v + 1e-6:
+                    tol_ok = "ANY" in cell_def.voltages or any(
+                        (cv := _parse_voltage_v(v)) is not None and cv >= ext_v - 1e-6 for v in cell_def.voltages
+                    )
+                    if not (cell_def.fail_safe and tol_ok):
+                        res.add_error(
+                            "E_EXT_VOLTAGE_UNSAFE",
+                            _pad_loc(p),
+                            f"Ext_Max_Voltage '{p.ext_max_voltage}' exceeds IO_Voltage '{p.io_voltage}', "
+                            f"requiring fail_safe=true and voltage tolerance in Cell_Type '{p.cell_type}' "
+                            f"(fail_safe={cell_def.fail_safe}, voltages={cell_def.voltages})",
+                        )
 
         if cell_def.has_port_path("ports.ds") and cell_def.port_width("ds") > ds_field_w:
             res.add_error(
@@ -1132,6 +1148,7 @@ def _check_funcs_and_signals(ir: PinmuxIR, res: LintResult) -> None:
 
     dom_pack_indices: dict[tuple[str, str], set[int]] = {}
     dom_pack_idles: dict[tuple[str, str], set[int]] = {}
+    pack_bus_domains: dict[str, set[str]] = {}
     for p in ir.pads:
         if not p.is_signal_pad:
             continue
@@ -1147,10 +1164,19 @@ def _check_funcs_and_signals(ir: PinmuxIR, res: LintResult) -> None:
                 bus_base = m.group(1)
                 bit_idx = int(m.group(2))
                 dom_pack_indices.setdefault((dom_key, bus_base), set()).add(bit_idx)
+                if ir.global_cfg.split_by_domain and p.power_domain:
+                    pack_bus_domains.setdefault(bus_base, set()).add(p.power_domain)
                 if attr.dir in ("I", "IO"):
                     dom_pack_idles.setdefault((dom_key, bus_base), set()).add(
                         attr.idle_val if attr.idle_val is not None else 0
                     )
+    for bus_base, doms in sorted(pack_bus_domains.items()):
+        if len(doms) > 1:
+            res.add_error(
+                "E_PACK_CROSS_DOMAIN",
+                f"02_SignalAttr:{bus_base}[*]",
+                f"Packed bus '{bus_base}' spans multiple Power_Domains {sorted(doms)} with split_by_domain=true (use Port_Style=expand or split bus names)",
+            )
     for (dom_key, bus_base), idles in sorted(dom_pack_idles.items()):
         idxs = dom_pack_indices.get((dom_key, bus_base), set())
         has_holes = bool(idxs) and len(idxs) < (max(idxs) + 1)
@@ -2350,6 +2376,34 @@ def _check_lowered_design(ir: PinmuxIR, res: LintResult) -> None:
     save_ports = {p.save_port for p in design.pads if p.save_port}
     for port in sorted(save_ports & (hold_ports | iso_ports | set(design.symbols.dft_enable_idents))):
         res.add_error("E_SAVE_CONFLICT", port, "PMU save must be independent of hold, ISO and DFT")
+    if "rtl:ret_aon" in design.symbols.artifact_paths:
+        aon_reserved = {"clk", "rst_n"}
+        vsel_ports = {rp.vsel_signal for rp in design.pads if rp.vsel_signal}
+        pad_port_names = {p.pad_name.lower() for p in ir.pads if p.pad_kind != "ANA_DIRECT"}
+        analog_ports = {p.analog_sig.lower() for p in ir.pads if p.analog_sig and p.pad_kind != "ANA_DIRECT"}
+        dft_sig_ports: set[str] = set()
+        for dm in ir.dft_pin_maps:
+            if dm.dft_sig:
+                sid = to_sv_ident(dm.dft_sig)
+                if dm.dft_role == "SCAN_BI":
+                    dft_sig_ports.update({f"{sid}_i", f"{sid}_o", f"{sid}_oe"})
+                else:
+                    dft_sig_ports.add(sid)
+        collisions = aon_reserved & (
+            set(design.symbols.dft_enable_idents)
+            | hold_ports
+            | save_ports
+            | vsel_ports
+            | pad_port_names
+            | analog_ports
+            | dft_sig_ports
+        )
+        for cname in sorted(collisions):
+            res.add_error(
+                "E_IDENT_COLLISION",
+                "pinmux_ret_aon",
+                f"Port '{cname}' collides with reserved pinmux_ret_aon port name",
+            )
     for p in ir.pads:
         if p.is_signal_pad:
             effective = dict(design.pad_by_name[p.pad_name].warl_fields)
@@ -2373,7 +2427,8 @@ def _check_lowered_design(ir: PinmuxIR, res: LintResult) -> None:
                     _pad_loc(p),
                     "Mux requires a writable, reset-correct FUNC_SEL covering all functions",
                 )
-    for path, src in render_rtl(design, ir).items():
+    rtl_map = render_rtl(design, ir)
+    for path, src in rtl_map.items():
         seen: dict[str, int] = {}
         for row, line in enumerate(src.splitlines(), 1):
             match = _DECL.match(line.partition("//")[0]) or _INSTANCE.match(line)
@@ -2390,3 +2445,21 @@ def _check_lowered_design(ir: PinmuxIR, res: LintResult) -> None:
                         f"Invalid or duplicate identifier {name!r}, previous line {seen.get(name)}",
                     )
                 seen[name] = row
+
+    # Cross-layer port consistency check for domain wrappers and pinmux_ref_top
+    from .emitters.wrappers import _emit_domain_wrapper, _emit_ref_top, _parse_module_ports
+
+    paths = design.symbols.artifact_paths
+    core_mods = [_parse_module_ports(rtl_map[paths[f"rtl:core:{d.name}"]]) for d in ir.domains]
+    dft_mods = [_parse_module_ports(rtl_map[paths[f"rtl:dft:{d.name}"]]) for d in ir.domains]
+    ret_aon_ports = _parse_module_ports(rtl_map[paths["rtl:ret_aon"]])[1] if "rtl:ret_aon" in paths else None
+    pr_mod, pr_ports = _parse_module_ports(rtl_map[paths["rtl:padring"]])
+    for dom, (c_mod, c_ports), (d_mod, d_ports) in zip(ir.domains, core_mods, dft_mods, strict=True):
+        try:
+            _emit_domain_wrapper(ir, dom.name, c_mod, c_ports, d_mod, d_ports)
+        except ValueError as exc:
+            res.add_error("E_IDENT_COLLISION", f"pinmux_domain_{dom.name.lower()}_wrap", str(exc))
+    try:
+        _emit_ref_top(ir, core_mods, dft_mods, ret_aon_ports, pr_mod, pr_ports)
+    except ValueError as exc:
+        res.add_error("E_IDENT_COLLISION", "pinmux_ref_top", str(exc))

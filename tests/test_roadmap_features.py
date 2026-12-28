@@ -40,7 +40,7 @@ def test_innovus_check_builtin_common_ui_callback(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
     check_tcl = out / "pnr" / "innovus_check.tcl"
     txt = check_tcl.read_text(encoding="utf-8")
-    assert 'if {[info procs pinmux_verify] eq ""}' in txt
+    assert "if {![llength [info commands pinmux_verify]]}" in txt
     assert "get_db insts" in txt
 
     # Build matching mock Innovus Common UI database from check_tcl in Python, then run built-in pinmux_verify
@@ -148,6 +148,28 @@ def test_wrappers_verilator_lint_and_self_checking_smoke_tb(tmp_path: Path) -> N
         )
         assert p_lint.returncode == 0, f"Verilator lint failed:\n{p_lint.stdout}\n{p_lint.stderr}"
 
+        p_smoke_lint = subprocess.run(
+            [
+                "verilator",
+                "--lint-only",
+                "-Wall",
+                "-Wno-TIMESCALEMOD",
+                "-Wno-MULTITOP",
+                "--top-module",
+                "tb_pinmux_smoke",
+                str(vlt_cfg),
+                str(stubs),
+                *map(str, rtl_svs),
+                str(out / "wrappers" / "pinmux_ref_top.sv"),
+                str(out / "verify" / "tb_pinmux_smoke.sv"),
+            ],
+            capture_output=True,
+            text=True,
+        )
+        assert p_smoke_lint.returncode == 0, (
+            f"Verilator tb_pinmux_smoke lint failed:\n{p_smoke_lint.stdout}\n{p_smoke_lint.stderr}"
+        )
+
     # Run self-checking tb_pinmux_smoke.sv via unified simulator runner
     if detect_sim() is not None:
         sim_res = run_sv_sim(
@@ -187,9 +209,10 @@ def test_sw_c_header_gcc_compile_and_dtsi(tmp_path: Path) -> None:
     assert dtsi_path.is_file()
 
     h_txt = h_path.read_text(encoding="utf-8")
+    assert "_CSR_GROUP_MAIN_NS" in h_txt
     assert "_CSR_MAIN_NS_PAD_UART0_TX_OFFSET" in h_txt
     assert "_PAD_UART0_TX_FUNC_UART0_TX" in h_txt
-    assert "boot_init_table" in h_txt
+    assert "scen_func_qspi_boot_table" in h_txt
 
     dtsi_txt = dtsi_path.read_text(encoding="utf-8")
     assert "_pinctrl {" in dtsi_txt
@@ -198,7 +221,10 @@ def test_sw_c_header_gcc_compile_and_dtsi(tmp_path: Path) -> None:
 
     if shutil.which("gcc"):
         c_test = tmp_path / "check_hdr.c"
-        c_test.write_text(f'#include "{h_path}"\nint main(void) {{ return 0; }}\n', encoding="utf-8")
+        c_test.write_text(
+            f'#include "{h_path}"\nint main(void) {{ return (int)sizeof(soc_top_scen_func_qspi_boot_table) > 0 ? 0 : 1; }}\n',
+            encoding="utf-8",
+        )
         p_gcc = subprocess.run(
             ["gcc", "-std=c99", "-Wall", "-Wextra", "-Werror", "-pedantic", "-fsyntax-only", str(c_test)],
             capture_output=True,
@@ -348,15 +374,37 @@ def test_r2_commercial_eda_fixes(tmp_path: Path) -> None:
     assert "lassign $args bump_name net_name x y" in check_tcl
 
     if shutil.which("tclsh"):
+        import re as _re
+
+        db_lines: list[str] = [
+            'set PINMUX_HIER_PREFIX ""',
+            'set PINMUX_PADRING_INST "u_padring"',
+            "set cell_db [dict create]",
+            "set net_db [dict create]",
+        ]
+        for line in check_tcl.splitlines():
+            mc = _re.match(r'^_pinmux_require cell "([^"]+)" \{([^}]+)\}$', line)
+            if mc:
+                inst = mc.group(1).replace("${PINMUX_HIER_PREFIX}", "").replace("${PINMUX_PADRING_INST}", "u_padring")
+                db_lines.append(f'dict set cell_db "{inst}" "{mc.group(2)}"')
+            mn = _re.match(r'^_pinmux_require net "([^"]+)" \{([^}]+)\}$', line)
+            if mn:
+                pin = mn.group(1).replace("${PINMUX_HIER_PREFIX}", "").replace("${PINMUX_PADRING_INST}", "u_padring")
+                db_lines.append(f'dict set net_db "{pin}" "{mn.group(2)}"')
+
         drv = tmp_path / "test_fc_bump.tcl"
         drv.write_text(
-            f"""
+            "\n".join(db_lines)
+            + f"""
 set assigned_nets [list]
 set bump_db [dict create]
+set bump_loc [dict create]
 proc create_bump {{args}} {{
-  global bump_db
+  global bump_db bump_loc
   set nm [lindex $args [expr {{[lsearch -exact $args "-name"] + 1}}]]
+  set loc [lindex $args [expr {{[lsearch -exact $args "-location"] + 1}}]]
   dict set bump_db $nm ""
+  dict set bump_loc $nm $loc
 }}
 proc assign_signal_to_bump {{args}} {{
   global bump_db assigned_nets
@@ -372,17 +420,24 @@ if {{[lsearch -exact $assigned_nets "PAD_USB0_DP"] >= 0}} {{
   exit 1
 }}
 proc get_db {{args}} {{
-  global bump_db
+  global cell_db net_db bump_db bump_loc
   set a0 [lindex $args 0]
   set a1 [lindex $args 1]
+  if {{$a0 eq "insts"}} {{ return [expr {{[dict exists $cell_db $a1] ? [list "INST:$a1"] : [list]}}] }}
+  if {{$a0 eq "pins" || $a0 eq "pg_pins"}} {{ return [expr {{[dict exists $net_db $a1] ? [list "PIN:$a1"] : [list]}}] }}
   if {{$a0 eq "bumps"}} {{ return [expr {{[dict exists $bump_db $a1] ? [list "BUMP:$a1"] : [list]}}] }}
-  if {{$a1 eq ".net.name"}} {{ return [dict get $bump_db [string range $a0 5 end]] }}
+  if {{$a1 eq ".base_cell.name"}} {{ return [dict get $cell_db [string range $a0 5 end]] }}
+  if {{$a1 eq ".net.name"}} {{
+    if {{[string match "BUMP:*" $a0]}} {{ return [dict get $bump_db [string range $a0 5 end]] }}
+    return [dict get $net_db [string range $a0 4 end]]
+  }}
+  if {{$a1 eq ".location"}} {{ return [dict get $bump_loc [string range $a0 5 end]] }}
+  if {{$a1 eq ".place_status"}} {{ return "placed" }}
   return ""
 }}
-# Source built-in pinmux_verify directly and test bump verification with 4 args
-if {{[catch {{source "{out_fc / "pnr" / "innovus_check.tcl"}"}}]}} {{}}
-if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "1"}} {{
-  puts "BUMP_VERIFY_FAILED"
+source "{out_fc / "pnr" / "innovus_check.tcl"}"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 999 999] ne "0"}} {{
+  puts "BAD_COORD_NOT_REJECTED"
   exit 1
 }}
 puts "FC_BUMP_OK"

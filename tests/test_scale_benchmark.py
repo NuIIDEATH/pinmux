@@ -79,7 +79,11 @@ def test_scale_320pin_soc_end_to_end(tmp_path: Path) -> None:
             'lint_off -rule UNDRIVEN -file "*/stubs320.sv"\n',
             encoding="utf-8",
         )
-        sv_files = [*sorted((out1 / "rtl").glob("*.sv")), out1 / "verify" / "pinmux_safety_assertions.sv"]
+        sv_files = [
+            *sorted((out1 / "rtl").glob("*.sv")),
+            *sorted((out1 / "wrappers").glob("*.sv")),
+            out1 / "verify" / "pinmux_safety_assertions.sv",
+        ]
         vp = subprocess.run(
             [
                 "verilator",

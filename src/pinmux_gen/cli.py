@@ -55,7 +55,7 @@ def _find_default_asic_tech() -> Path | None:
 @click.group()
 @click.version_option(__version__, prog_name="pinmux_gen")
 def main() -> None:
-    """pinmux_gen: SoC Pinmux compiler (Excel/YAML -> RTL / SystemRDL / PnR / SDC / UPF / Verify / PCB / HTML / Manifest)."""
+    """pinmux_gen: SoC Pinmux compiler (Excel/YAML -> RTL / Wrappers / SystemRDL / SW / PnR / SDC / UPF / Verify / PCB / HTML / Manifest)."""
 
 
 _CLI_INPUT_ERRORS = (
@@ -156,7 +156,7 @@ def cmd_gen(
     run_csr: bool,
     strict: bool,
 ) -> None:
-    """Compile pinmux_spec.xlsx into downstream deliverables."""
+    """Compile pinmux_spec.xlsx or pinmux_spec.yaml into downstream deliverables."""
     raw_targets = {t.strip().lower() for t in targets.split(",") if t.strip()}
     if not raw_targets:
         click.echo("ERROR: --targets must not be empty", err=True)
@@ -279,7 +279,7 @@ def _generate(design: ElaboratedDesign, out_dir: Path, active_targets: set[str],
 @click.option("--tech", type=click.Path(exists=True, path_type=Path), default=None, help="Path to pad_tech_*.yaml")
 @click.option("--pkg", default=None, help="Optional package bond-out variant (reads Ball_No_<pkg> column)")
 def cmd_diff_pkg(spec: Path, returned: Path, tech: Path | None, pkg: str | None) -> None:
-    """Compare pinmux_spec.xlsx against a package house returned ballmap CSV."""
+    """Compare pinmux_spec.xlsx or pinmux_spec.yaml against a package house returned ballmap CSV."""
     tech_path = tech or _find_default_asic_tech()
     if tech_path is None:
         click.echo("ERROR: Default pad_tech_asic.yaml not found; please pass --tech <path>", err=True)

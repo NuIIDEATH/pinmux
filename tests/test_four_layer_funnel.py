@@ -2170,8 +2170,10 @@ module tb_traps;
   logic vref_drv_en = 1'b0, vref_drv_val = 1'b0;
   assign PAD_VREF_1V2 = vref_drv_en ? vref_drv_val : 1'bz;
   wire PAD_USB0_DP, PAD_USB0_DM;
+`ifndef VERILATOR
   tran u_chip_top_usb_dp (PAD_USB0_DP, usb0_dp);
   tran u_chip_top_usb_dm (PAD_USB0_DM, usb0_dm);
+`endif
   logic usb_drv_en = 1'b0, usb_drv_val = 1'b0;
   assign usb0_dp = usb_drv_en ? usb_drv_val : 1'bz;
 
@@ -2396,7 +2398,9 @@ module tb_traps;
     dft_iddq_mode = 1'b1; dft_scan_mode = 1'b1;
     vref_drv_en = 1'b1; vref_drv_val = 1'b1;
     usb_drv_en = 1'b1; usb_drv_val = 1'b1; #1;
+`ifndef VERILATOR
     if (vref_1v2 !== 1'b1 || PAD_USB0_DP !== 1'b1) $fatal(1, "TRAP5 analog passthrough broken in DFT");
+`endif
 
     // === TRAP 6: MODE_ENTRY IE=1 in ALL DFT modes ===
     dft_iddq_mode = 1'b1; dft_scan_mode = 1'b0; dft_atb_mode = 1'b0; #1;

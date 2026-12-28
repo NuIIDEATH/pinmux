@@ -830,7 +830,7 @@ def _build_in_muxes(
     step = global_cfg.reg_addr_step if global_cfg.reg_addr_step > 0 else 4
     sig_to_pads: dict[str, list[tuple[Pad, int]]] = {}
     for p in pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         for f_idx, sig_name in p.active_func_entries:
             if sig_name == "RSVD":
@@ -918,6 +918,8 @@ def _build_bank_poc_nets(
                     drivers_raw.setdefault(key, []).append(p)
                     driver_pin_map.setdefault(key, drv_pin)
         elif p.cell_type in tech.io_cells and not p.is_dual_pad_secondary:
+            if p.pad_kind == "ANA_CELL" and tech.target == "fpga" and tech.fpga_analog_mode == "omit":
+                continue
             ic = tech.io_cells[p.cell_type]
             if ic.bank_net_sinks:
                 for net_suffix in ic.bank_net_sinks.values():
@@ -1005,7 +1007,7 @@ def _build_clock_pins(
     clk_map: dict[str, ClockPinInfo] = {}
 
     for p in pads:
-        if not p.is_signal_pad:
+        if not p.is_signal_pad or p.is_dual_pad_secondary:
             continue
         dom_key = p.power_domain if global_cfg.split_by_domain else "ALL"
         owner_mod = dom_mod_map.get(dom_key, "pinmux_core")

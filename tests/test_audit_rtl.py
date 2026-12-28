@@ -571,6 +571,16 @@ def test_pack_port_style_and_soft_ret_aon(tmp_path: Path) -> None:
         if row[0].value == "GPIO0[*]":
             row[8].value = "pack"
             break
+    # Keep GPIO0[*] within MAIN so Port_Style=pack does not span AON + MAIN under split_by_domain=true
+    ws_p = wb["01_PinList"]
+    p_hdrs = [ws_p.cell(1, c).value for c in range(1, ws_p.max_column + 1)]
+    dom_col = p_hdrs.index("Power_Domain") + 1
+    func_cols = [p_hdrs.index(f"Func{i}") + 1 for i in range(8) if f"Func{i}" in p_hdrs]
+    for r in range(2, ws_p.max_row + 1):
+        if str(ws_p.cell(r, dom_col).value or "").upper() == "AON":
+            for fc in func_cols:
+                if str(ws_p.cell(r, fc).value or "").startswith("GPIO0["):
+                    ws_p.cell(r, fc, "")
     wb.save(spec)
     wb.close()
 

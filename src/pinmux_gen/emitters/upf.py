@@ -138,7 +138,7 @@ def emit_upf(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> Path:
                     f"-isolation_signal {rp.iso_signal} -isolation_sense high -location parent -isolation_supply_set SS_AON"
                 )
 
-    ana_mixed = [p for p in ir.pads if p.pad_kind == "ANA_MIXED"]
+    ana_mixed = [p for p in ir.pads if p.pad_kind == "ANA_MIXED" and not p.is_dual_pad_secondary]
     if ana_mixed:
         lines.append("")
         lines.append("# 4. Cross-domain ANA_MIXED ana_en LS/clamp checklist")

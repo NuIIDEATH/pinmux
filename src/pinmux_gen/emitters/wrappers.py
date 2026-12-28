@@ -15,6 +15,22 @@ _PORT_DECL_RE = re.compile(
     r"^\s*(input|output|inout)\s+(logic|wire)(?:\s+(\[[^\]]+\]))?\s+([A-Za-z_][A-Za-z0-9_]*)\s*,?\s*(?://.*)?$"
 )
 _MOD_HEADER_RE = re.compile(r"module\s+([A-Za-z_][A-Za-z0-9_]*)\s*\((.*?)\)\s*;", re.S)
+_AON_CTRL_FIELDS = frozenset({"o", "oe", "ie", "od_en", "virt_od_en", "ana_en", "pull", "ds", "smt", "sr", "hold_en"})
+
+
+def _split_aon_port(
+    port_name: str,
+    marker: str,
+    known_pad_lowers: frozenset[str] | set[str] | None = None,
+) -> tuple[str, str] | None:
+    if port_name.startswith("pmu_save_") or marker not in port_name:
+        return None
+    pl, fld = port_name.rsplit(marker, 1)
+    if pl and fld in _AON_CTRL_FIELDS:
+        if known_pad_lowers is not None and pl not in known_pad_lowers:
+            return None
+        return pl, fld
+    return None
 
 
 @dataclass(frozen=True)
@@ -80,13 +96,19 @@ def _emit_domain_wrapper(
             internal_decls.append(p.wire_decl())
 
     ext_ports: list[_Port] = []
-    seen_ext: set[str] = set()
+    ext_by_name: dict[str, _Port] = {}
     for p in (*core_ports, *dft_ports):
         if p.name in internal_names:
             continue
-        if p.name not in seen_ext:
-            seen_ext.add(p.name)
-            ext_ports.append(p)
+        prev = ext_by_name.get(p.name)
+        if prev is not None:
+            if (prev.direction, prev.kind, prev.width) != (p.direction, p.kind, p.width):
+                raise ValueError(
+                    f"Conflicting external port '{p.name}' in {wrap_mod}: {prev.decl().strip()} vs {p.decl().strip()}"
+                )
+            continue
+        ext_by_name[p.name] = p
+        ext_ports.append(p)
 
     # Guard against unused external ports? Every ext port connects to core or dft directly.
     core_conns = [(p.name, p.name) for p in core_ports]
@@ -129,18 +151,25 @@ def _emit_ref_top(
     padring_ports: list[_Port],
 ) -> str:
     """Emit pinmux_ref_top.sv auto-wiring all 4 layers (core -> dft -> ret_aon -> padring)."""
+    known_pad_lowers = {p.reg_lower for p in ir.pads if p.is_signal_pad}
     ret_in_map: dict[str, _Port] = {}
     ret_out_map: dict[str, _Port] = {}
     ret_soft_hold: set[str] = set()
     if ret_aon_ports:
         for p in ret_aon_ports:
-            if "_in_" in p.name and p.direction == "input":
-                pl, fld = p.name.split("_in_", 1)
-                ret_in_map[f"{pl}_pad_{fld}"] = p
-            elif "_out_" in p.name and p.direction == "output":
-                pl, fld = p.name.split("_out_", 1)
-                ret_out_map[f"{pl}_pad_{fld}"] = p
-            elif p.name.endswith("_soft_hold_en") and p.direction == "input":
+            if p.direction == "input":
+                sp_in = _split_aon_port(p.name, "_in_", known_pad_lowers)
+                if sp_in is not None:
+                    pl, fld = sp_in
+                    ret_in_map[f"{pl}_pad_{fld}"] = p
+                    continue
+            if p.direction == "output":
+                sp_out = _split_aon_port(p.name, "_out_", known_pad_lowers)
+                if sp_out is not None:
+                    pl, fld = sp_out
+                    ret_out_map[f"{pl}_pad_{fld}"] = p
+                    continue
+            if p.name.endswith("_soft_hold_en") and p.direction == "input":
                 ret_soft_hold.add(p.name)
 
     padring_by_name = {p.name: p for p in padring_ports}
@@ -151,12 +180,19 @@ def _emit_ref_top(
 
     wires: dict[str, str] = {}  # wire_name -> decl
     ext_ports: list[_Port] = []
-    seen_ext: set[str] = set()
+    ext_by_name: dict[str, _Port] = {}
 
     def _add_ext(p: _Port) -> None:
-        if p.name not in seen_ext:
-            seen_ext.add(p.name)
-            ext_ports.append(p)
+        prev = ext_by_name.get(p.name)
+        if prev is not None:
+            if (prev.direction, prev.kind, prev.width) != (p.direction, p.kind, p.width):
+                raise ValueError(
+                    f"Conflicting top-level port '{p.name}' in pinmux_ref_top: "
+                    f"{prev.decl().strip()} vs {p.decl().strip()}"
+                )
+            return
+        ext_by_name[p.name] = p
+        ext_ports.append(p)
 
     def _add_wire(wname: str, p: _Port) -> None:
         if wname not in wires:
@@ -205,14 +241,16 @@ def _emit_ref_top(
     if ret_aon_ports:
         r_conns: list[tuple[str, str]] = []
         for p in ret_aon_ports:
-            if "_in_" in p.name and p.direction == "input":
-                pl, fld = p.name.split("_in_", 1)
+            sp_in = _split_aon_port(p.name, "_in_", known_pad_lowers) if p.direction == "input" else None
+            sp_out = _split_aon_port(p.name, "_out_", known_pad_lowers) if p.direction == "output" else None
+            if sp_in is not None:
+                pl, fld = sp_in
                 pad_sig = f"{pl}_pad_{fld}"
                 wname = f"{pad_sig}_pre_aon"
                 _add_wire(wname, p)
                 r_conns.append((p.name, wname))
-            elif "_out_" in p.name and p.direction == "output":
-                pl, fld = p.name.split("_out_", 1)
+            elif sp_out is not None:
+                pl, fld = sp_out
                 pad_sig = f"{pl}_pad_{fld}"
                 wname = f"{pad_sig}_post_aon"
                 _add_wire(wname, p)

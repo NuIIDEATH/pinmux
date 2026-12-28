@@ -71,7 +71,7 @@ def generate(spec, tech=TECH, layout=LAYOUT, extra=()):
         [(5, "append", ["BANK0_1V8", "VDDIO_1V8", "VSSIO", "VDD_CHANGED", "VSS", "1.8V", 12])],
         [(4, "B2", None)],
         [(1, "W26", "pad_adc_in0_pad_ie")],
-        [(2, "I2", "pack"), (1, "AB7", "GPIO0[00]")],
+        [(2, "I2", "pack"), (1, "AB7", "GPIO0[00]"), (1, "AB26", None), (1, "AC22", None)],
         *[
             [(0, "B6", "flip_chip")] + [(1, f"G{i}", f"{i},100" if i != 7 else bad) for i in range(2, 31)]
             for bad in ("6.0,100", "nan,100")
@@ -82,6 +82,8 @@ def test_bad_sheet(spec, changes):
     edit(spec, changes)
     r = generate(spec)
     assert r.exit_code == 1 and "ERROR" in r.output, (r.output, r.exception)
+    if any(c[2] == "GPIO0[00]" for c in changes):
+        assert "E_IDENT_COLLISION" in r.output, r.output
     assert not (spec.parent / "out").exists()
 
 
@@ -192,7 +194,7 @@ def test_hook_and_xor(spec):
     import re
 
     sdc = (spec.parent / "out/sdc/pinmux_case_scan.sdc").read_text()
-    assert sorted(re.findall(r"set_case_analysis ([01]) .*scan_[ab]\]", sdc)) == ["0", "1"]
+    assert sorted(re.findall(r'set_case_analysis ([01]) .*scan_[ab]"\]', sdc)) == ["0", "1"]
     simulate(
         spec,
         """

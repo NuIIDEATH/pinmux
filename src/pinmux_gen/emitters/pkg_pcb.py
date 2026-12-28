@@ -242,7 +242,10 @@ def _emit_hw_pinout_guide(design: ElaboratedDesign, ir: PinmuxIR, out_path: Path
             )
 
     ws3 = wb.create_sheet("Voltage_OD_Analog")
-    _style_guide_sheet(ws3, ["Pad_Name", "Pad_Kind", "IO_Voltage", "Fail_Safe", "Native_OD", "Analog_Sig", "Note"])
+    _style_guide_sheet(
+        ws3,
+        ["Pad_Name", "Pad_Kind", "IO_Voltage", "Ext_Max_Voltage", "Fail_Safe", "Native_OD", "Analog_Sig", "Note"],
+    )
     for p in ir.pads:
         if p.is_phys_pad:
             continue
@@ -250,12 +253,13 @@ def _emit_hw_pinout_guide(design: ElaboratedDesign, ir: PinmuxIR, out_path: Path
         ctrl = (ir.get_pad(rp.dual_pad_partner) or p) if (rp.is_dual_pad_secondary and rp.dual_pad_partner) else p
         cd = ir.tech.io_cells.get(ctrl.cell_type)
         has_od = any((n in ir.signal_attrs and ir.signal_attrs[n].is_od) for _, n in ctrl.active_func_entries)
-        if p.pad_kind.startswith("ANA") or has_od or (cd and cd.fail_safe):
+        if p.pad_kind.startswith("ANA") or has_od or (cd and cd.fail_safe) or bool(p.ext_max_voltage):
             ws3.append(
                 [
                     p.pad_name,
                     p.pad_kind,
                     p.io_voltage,
+                    p.ext_max_voltage,
                     "Y" if (cd and cd.fail_safe) else "N",
                     "Y" if (cd and cd.native_od) else "N",
                     ctrl.analog_sig,

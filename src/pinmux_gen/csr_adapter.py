@@ -6,6 +6,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 from .elaborator import ElaboratedDesign, ResolvedPadControl, ensure_elaborated
@@ -252,7 +253,7 @@ def emit_csr_rdl(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> di
 
 
 def _resolve_csr_gen_cmd(reg_layout: RegLayoutConfig) -> tuple[list[str], dict[str, str]]:
-    """Locate csr_gen executable: config csr_gen_path -> env CSR_GEN_PATH -> PATH -> python3 -m csr_gen."""
+    """Locate csr_gen executable: config csr_gen_path -> env CSR_GEN_PATH -> PATH -> sys.executable -m csr_gen."""
     env = os.environ.copy()
     ext = reg_layout.external_csr_tool
 
@@ -279,7 +280,7 @@ def _resolve_csr_gen_cmd(reg_layout: RegLayoutConfig) -> tuple[list[str], dict[s
             env["PYTHONPATH"] = f"{src_dir}{os.pathsep}{existing}" if existing else str(src_dir)
             break
 
-    return ["python3", "-m", "csr_gen"], env
+    return [sys.executable, "-m", "csr_gen"], env
 
 
 def run_external_csr(

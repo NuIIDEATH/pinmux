@@ -391,34 +391,6 @@ def _compute_dft_state(
     return _apply_ana_interlock(st)
 
 
-def _compute_scenario_locks(ir: PinmuxIR) -> dict[str, dict[str, int]]:
-    """Compute per-scenario {pad_name: locked_func_idx}, including implicit Lock_InMux_Pad locks."""
-    locks: dict[str, dict[str, int]] = {}
-    for entry in ir.timing_scenarios:
-        sc_map = locks.setdefault(entry.scenario_name, {})
-        p = ir.get_pad(entry.pad_name)
-        if not p or not p.is_signal_pad:
-            continue
-        f_idx: int | None = None
-        if entry.lock_func.isdigit():
-            f_idx = int(entry.lock_func)
-        else:
-            for idx, sig in p.active_func_entries:
-                if sig == entry.lock_func:
-                    f_idx = idx
-                    break
-        if f_idx is None:
-            continue
-        sc_map[p.pad_name] = f_idx
-        sig_name = p.funcs.get(f_idx, "")
-        if entry.lock_inmux_pad and sig_name in ir.in_muxes:
-            for src in ir.in_muxes[sig_name].sources:
-                if src.pad_name == entry.lock_inmux_pad:
-                    sc_map[src.pad_name] = src.func_idx
-                    break
-    return locks
-
-
 def _static_non_signal_state(p: Pad) -> dict[str, Any]:
     return {
         "badge": p.pad_kind,
@@ -524,7 +496,10 @@ def _build_csr_info(ir: PinmuxIR, p: Pad, rp: ResolvedPadControl) -> dict[str, A
 def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
     aon_set = {d.upper() for d in ir.global_cfg.aon_domains}
     modes_sorted = ir.get_dft_modes_sorted()
-    scen_locks = _compute_scenario_locks(ir)
+    scen_locks: dict[str, dict[str, int]] = {
+        sc_name: {pn: psel.func_idx for pn, psel in sc_sel.pads.items()}
+        for sc_name, sc_sel in design.scenario_selections.items()
+    }
     mode_entry_pads = {dm.pad_name for dm in ir.dft_pin_maps if dm.dft_role == "MODE_ENTRY"}
 
     # Diff pairs & rank adjacency (non-CORNER/BREAKER/POC)
@@ -811,36 +786,36 @@ def _build_payload(design: ElaboratedDesign, ir: PinmuxIR) -> dict[str, Any]:
                 "ibis_model": (cd.ibis_model or "") if cd else "",
                 "fail_safe": bool(cd and cd.fail_safe),
                 "native_od": bool(cd and cd.native_od),
-                "od_capable": rp.od_capable,
-                "analog_sig": p.analog_sig,
-                "strap_sig": p.strap_sig,
+                "od_capable": ctrl_rp.od_capable,
+                "analog_sig": ctrl_p.analog_sig,
+                "strap_sig": ctrl_p.strap_sig,
                 "diff_pair": p.diff_pair,
                 "pad_role": p.pad_role,
                 "is_dual_pad_secondary": rp.is_dual_pad_secondary,
                 "dual_pad_partner": rp.dual_pad_partner,
-                "has_mux": p.has_mux,
-                "is_passthrough": p.is_passthrough,
-                "rst_func_idx": p.rst_func_idx,
-                "rst_pull": p.rst_pull,
-                "rst_ds": p.rst_ds,
-                "rst_smt": p.rst_smt,
-                "rst_sr": p.rst_sr,
-                "rst_ie": p.rst_ie,
-                "rst_oe": p.rst_oe,
-                "rst_ana_en": p.rst_ana_en,
-                "sleep_mode": p.sleep_mode,
-                "hold_ctrl": p.hold_ctrl,
+                "has_mux": ctrl_p.has_mux,
+                "is_passthrough": ctrl_p.is_passthrough,
+                "rst_func_idx": ctrl_p.rst_func_idx,
+                "rst_pull": ctrl_p.rst_pull,
+                "rst_ds": ctrl_p.rst_ds,
+                "rst_smt": ctrl_p.rst_smt,
+                "rst_sr": ctrl_p.rst_sr,
+                "rst_ie": ctrl_p.rst_ie,
+                "rst_oe": ctrl_p.rst_oe,
+                "rst_ana_en": ctrl_p.rst_ana_en,
+                "sleep_mode": ctrl_p.sleep_mode,
+                "hold_ctrl": ctrl_p.hold_ctrl,
                 "aon": {
-                    "needs_aon_stage": rp.needs_aon_stage,
-                    "has_hw_hold": rp.has_hw_hold,
-                    "needs_soft_ret": rp.needs_soft_ret,
-                    "emulate_rte": rp.emulate_rte,
-                    "save_port": rp.save_port,
-                    "iso_signal": rp.iso_signal,
-                    "hold_port": rp.hold_port_name,
+                    "needs_aon_stage": ctrl_rp.needs_aon_stage,
+                    "has_hw_hold": ctrl_rp.has_hw_hold,
+                    "needs_soft_ret": ctrl_rp.needs_soft_ret,
+                    "emulate_rte": ctrl_rp.emulate_rte,
+                    "save_port": ctrl_rp.save_port,
+                    "iso_signal": ctrl_rp.iso_signal,
+                    "hold_port": ctrl_rp.hold_port_name,
                 },
                 "funcs": funcs_out,
-                "csr": _build_csr_info(ir, p, rp),
+                "csr": _build_csr_info(ir, ctrl_p, ctrl_rp),
                 "dft_rows": dft_rows,
                 "states": states,
             }

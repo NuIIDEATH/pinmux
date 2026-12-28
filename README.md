@@ -202,11 +202,17 @@ out/
 │   ├── dft_pad_bypass_<domain>.sv
 │   ├── pinmux_ret_aon.sv              # Generated when soft retention, RTE emulation, or pre-ISO save is needed
 │   └── padring_<target>.sv            # Includes per-side wrappers when split_by_side=true
+├── wrappers/
+│   ├── pinmux_ref_top.sv              # Ready-to-wire reference top connecting all 4 RTL layers
+│   └── pinmux_domain_<domain>_wrap.sv # Per-domain wrapper connecting pinmux_core and dft_pad_bypass
 ├── csr/
 │   └── pinmux_csr_<group>.rdl         # SystemRDL 2.0 register description
+├── sw/
+│   ├── <chip>_pinmux.h                # C99 register offsets, masks, and per-scenario init tables
+│   └── <chip>_pinctrl.dtsi            # Linux Device Tree pinctrl fragment
 ├── pnr/
 │   ├── chip.io                        # Innovus IO placement (replaced by innovus_bump.tcl for flip_chip)
-│   ├── innovus_check.tcl              # ASIC physical handoff verification script (site callback required)
+│   ├── innovus_check.tcl              # ASIC physical handoff verification script (built-in Common UI verifier)
 │   ├── icc2_io_place.tcl              # ICC2 IO placement script
 │   ├── pinmux_preserve_snps.tcl       # Synopsys preserve constraints
 │   └── pinmux_preserve_cdns.tcl       # Cadence Common UI preserve constraints
@@ -222,7 +228,8 @@ out/
 │   ├── formal_conn_<mode>.csv
 │   ├── pinmux_safety_assertions.sv
 │   ├── tb_pinmux_smoke.sv
-│   ├── jg_conn.tcl                    # JasperGold Connectivity App rules
+│   ├── jg_conn.tcl                    # JasperGold Connectivity App runner
+│   ├── jg_conn_map.csv                # JasperGold Connectivity App rules
 │   ├── jg_fpv.tcl                     # JasperGold FPV S1-S4 proof script
 │   └── jg_superlint.tcl               # JasperGold Superlint script with waivers
 ├── pkg_pcb/
@@ -267,9 +274,11 @@ ruff format --check src tests
 │   ├── publication.py       # Staged generation, digest inventory, atomic publish & rollback
 │   ├── csr_adapter.py       # SystemRDL 2.0 export and external CSR tool invocation
 │   ├── pkg_diff.py          # Package ballmap round-trip checker
+│   ├── spec_diff.py         # Semantic ECO / ABI diff engine (Excel/YAML)
+│   ├── yaml_spec.py         # Lossless Excel <-> YAML spec converter
 │   ├── template_gen.py      # 7-sheet Excel template generator
 │   ├── cli.py               # CLI entrypoint
-│   └── emitters/            # RTL / PnR / SDC / UPF / Verify / PCB / Manifest emitters
+│   └── emitters/            # RTL / Wrappers / SW / PnR / SDC / UPF / Verify / PCB / HTML / Manifest emitters
 ├── tests/                   # Unit tests, 4-layer verification funnel, property fuzzing, and scale benchmark
 ├── INTEGRATION.md           # Top-level integration, PMU sequencing, and Innovus handoff guide
 ├── pyproject.toml

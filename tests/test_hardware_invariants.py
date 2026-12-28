@@ -361,7 +361,6 @@ module tb_hw_inv;
     .cfg_pad_ana_ana_en(cfg_pad_ana_ana), .cfg_pad_ana_sleep_mode(cfg_pad_ana_slp),
     .cfg_pad_me_pull(cfg_pad_me_pull), .cfg_pad_me_ds(cfg_pad_me_ds),
     .cfg_pad_me_smt(cfg_pad_me_smt), .cfg_pad_me_sr(cfg_pad_me_sr),
-    .cfg_pad_me_oe_ovr_en(cfg_pad_me_oe_en), .cfg_pad_me_oe_ovr_val(cfg_pad_me_oe_val),
     .cfg_pad_me_sleep_mode(cfg_pad_me_slp),
     .cfg_pad_clk_out_func_sel(cfg_pad_clk_out_fs), .cfg_pad_clk_out_pull(cfg_pad_clk_out_pull), .cfg_pad_clk_out_ds(cfg_pad_clk_out_ds),
     .cfg_pad_clk_out_smt(cfg_pad_clk_out_smt), .cfg_pad_clk_out_sr(cfg_pad_clk_out_sr),
@@ -546,8 +545,6 @@ module tb_hw_inv;
       cfg_pad_i2c1_sda_oe_en = r[17]; cfg_pad_i2c1_sda_oe_val = r[18];
       cfg_pad_ana_ie_en = r[19]; cfg_pad_ana_ie_val = r[20];
       cfg_pad_ana_oe_en = r[21]; cfg_pad_ana_oe_val = r[22];
-      cfg_pad_me_ie_en = r[23]; cfg_pad_me_ie_val = r[24];
-      cfg_pad_me_oe_en = r[25]; cfg_pad_me_oe_val = r[26];
       cfg_pad_clk_out_ie_en = r[27]; cfg_pad_clk_out_ie_val = r[28];
       cfg_pad_clk_out_oe_en = r[29]; cfg_pad_clk_out_oe_val = r[30];
       cfg_pad_clk_in0_ie_en = r[31];

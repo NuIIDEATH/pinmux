@@ -25,7 +25,7 @@ from .template_gen import (
     _col_letter,
     _style_header,
 )
-from .utils import save_workbook_deterministic
+from .utils import save_workbook_deterministic, write_text_file
 
 YAML_SPEC_SCHEMA_VERSION = "1.0"
 
@@ -190,7 +190,8 @@ def load_yaml_sheet_tables(
     g_raw = data.get("global") or {}
     if not isinstance(g_raw, dict):
         raise ValueError(f"'global' must be a YAML mapping in {path}")
-    g_merged: dict[str, Any] = {k: v for k, v, _ in _GLOBAL_DEFAULTS}
+    # Omit reg_addr_step from pre-populated defaults so parser falls back to reg_layout.addr_step (e.g. 8 for 64-bit)
+    g_merged: dict[str, Any] = {k: v for k, v, _ in _GLOBAL_DEFAULTS if k != "reg_addr_step"}
     seen_global: set[str] = set()
     for k, v in g_raw.items():
         nk = _GLOBAL_ALIASES.get(_norm_key(k), _norm_key(k))
@@ -702,6 +703,12 @@ def _read_raw_sheet(
     if not rows:
         return [], []
     headers = [_str_or_empty(h) for h in rows[0]]
+    seen_hdrs: set[str] = set()
+    for h in headers:
+        if h:
+            if h in seen_hdrs:
+                raise ValueError(f"Duplicate header '{h}' in sheet '{name}'")
+            seen_hdrs.add(h)
     out: list[dict[str, Any]] = []
     for raw_row in rows[1:]:
         if all(_clean_excel_val(v) is None for v in raw_row):
@@ -843,15 +850,28 @@ def excel_to_yaml(
                 val = str(val)
             item[_norm_key(col)] = val
         pkg_balls: dict[str, str] = {}
+        pkg_seen_lower: dict[str, str] = {}
         funcs: dict[int, str] = {}
+        func_seen_hdr: dict[int, str] = {}
         for k, v in rec.items():
             kl = k.lower()
             if kl.startswith("ball_no_") and len(k) > 8:
-                pkg_balls[k[8:]] = str(v)
+                pkg_key = k[8:]
+                pkg_low = pkg_key.lower()
+                if pkg_low in pkg_seen_lower:
+                    raise ValueError(
+                        f"Case-colliding Ball_No columns '{pkg_seen_lower[pkg_low]}' and '{k}' in 01_PinList"
+                    )
+                pkg_seen_lower[pkg_low] = k
+                pkg_balls[pkg_key] = str(v)
             else:
                 m_func = _FUNC_HDR_RE.match(k)
                 if m_func:
-                    funcs[int(m_func.group(1))] = str(v)
+                    fi = int(m_func.group(1))
+                    if fi in func_seen_hdr:
+                        raise ValueError(f"Case-colliding Func columns '{func_seen_hdr[fi]}' and '{k}' in 01_PinList")
+                    func_seen_hdr[fi] = k
+                    funcs[fi] = str(v)
         if pkg_balls:
             item["pkg_balls"] = pkg_balls
         if funcs:
@@ -900,10 +920,6 @@ def excel_to_yaml(
         "timing_modes": tm_out,
     }
 
-    out.parent.mkdir(parents=True, exist_ok=True)
     header = "# pinmux_gen LLM-friendly YAML spec (convert with: pinmux_gen yaml2excel)\n"
-    out.write_text(
-        header + yaml.safe_dump(doc, sort_keys=False, allow_unicode=False, width=120),
-        encoding="utf-8",
-    )
+    write_text_file(out, header + yaml.safe_dump(doc, sort_keys=False, allow_unicode=False, width=120))
     return out

@@ -51,7 +51,8 @@ def run_sv_sim(
         return subprocess.run(["vvp", str(vvp)], capture_output=True, text=True, timeout=timeout)
 
     if resolved == "verilator":
-        obj = work_dir / "obj_dir"
+        obj = work_dir / f"obj_dir_{top_module}"
+        shutil.rmtree(obj, ignore_errors=True)
         comp = subprocess.run(
             [
                 "verilator",
@@ -85,7 +86,7 @@ def run_sv_sim(
         )
 
     if resolved == "vcs":
-        simv = work_dir / "simv"
+        simv = work_dir / f"simv_{top_module}"
         comp = subprocess.run(
             ["vcs", "-sverilog", "-timescale=1ns/1ps", "-top", top_module, "-o", str(simv), *files],
             cwd=work_dir,
@@ -98,6 +99,10 @@ def run_sv_sim(
         return subprocess.run([str(simv)], cwd=work_dir, capture_output=True, text=True, timeout=timeout)
 
     # questa / vsim
+    shutil.rmtree(work_dir / "work", ignore_errors=True)
+    vlib = subprocess.run(["vlib", "work"], cwd=work_dir, capture_output=True, text=True, timeout=timeout)
+    if vlib.returncode != 0:
+        return vlib
     comp = subprocess.run(["vlog", "-sv", *files], cwd=work_dir, capture_output=True, text=True, timeout=timeout)
     if comp.returncode != 0:
         return comp

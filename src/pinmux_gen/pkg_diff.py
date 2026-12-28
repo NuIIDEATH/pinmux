@@ -55,6 +55,9 @@ def diff_package(
         if "Pad_Name" not in present_cols:
             res.issues.append(PkgDiffIssue("ERROR", "CSV", "Returned ballmap CSV missing required 'Pad_Name' column"))
             return res
+        if "Ball_No" not in present_cols:
+            res.issues.append(PkgDiffIssue("ERROR", "CSV", "Returned ballmap CSV missing required 'Ball_No' column"))
+            return res
 
         ret_rows: dict[str, dict[str, str]] = {}
         seen_balls: dict[str, str] = {}
@@ -231,13 +234,20 @@ def diff_package(
                 and sp.ball_no.upper() != "NC"
                 and ret_ball.upper() == "NC"
                 and ctrl.rst_ie != "0"
-                and ctrl.rst_pull == "NONE"
+                and not (
+                    ctrl.rst_pull != "NONE"
+                    and (
+                        bool((cd_ctrl := ir.tech.io_cells.get(ctrl.cell_type)) and cd_ctrl.ports.get("pull_ports"))
+                        if ir.tech.target == "asic"
+                        else True
+                    )
+                )
             ):
                 res.issues.append(
                     PkgDiffIssue(
                         "ERROR",
                         name,
-                        f"Bonded pad '{name}' changed to NC but reset state (Rst_IE={ctrl.rst_ie}, Rst_Pull=NONE) risks floating leakage",
+                        f"Bonded pad '{name}' changed to NC but reset state (Rst_IE={ctrl.rst_ie}, Rst_Pull={ctrl.rst_pull}) risks floating leakage",
                     )
                 )
             elif ret_ball and ret_ball.upper() != sp.ball_no.upper():
