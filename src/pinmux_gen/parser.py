@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from pathlib import Path
 from typing import Any
@@ -85,6 +86,22 @@ def _safe_parse_bool(
     return default
 
 
+def _parse_bump_origin_offset(raw_val: Any, tech_path: Path) -> tuple[float, float]:
+    if raw_val is None:
+        return (0.0, 0.0)
+    if not isinstance(raw_val, (list, tuple)) or len(raw_val) != 2:
+        raise ValueError(f"Invalid bump_origin_offset in {tech_path}: {raw_val!r} (expected 2-element list [dx, dy])")
+    out: list[float] = []
+    for item in raw_val:
+        if isinstance(item, bool) or not isinstance(item, (int, float)):
+            raise ValueError(f"Invalid bump_origin_offset entry in {tech_path}: {item!r} (expected number)")
+        fval = float(item)
+        if not math.isfinite(fval):
+            raise ValueError(f"Non-finite bump_origin_offset in {tech_path}: {raw_val!r}")
+        out.append(fval)
+    return (out[0], out[1])
+
+
 def load_tech_config(tech_path: str | Path) -> TechConfig:
     """Load pad_tech_{asic,fpga}.yaml into TechConfig."""
     path = Path(tech_path)
@@ -111,6 +128,10 @@ def load_tech_config(tech_path: str | Path) -> TechConfig:
         io_cells[name] = IoCellDef(**(data or {}))
 
     bump_cell = str(raw.get("bump_cell") or meta.get("bump_cell") or "BUMP")
+    raw_bump_offset = raw.get("bump_origin_offset")
+    if raw_bump_offset is None:
+        raw_bump_offset = meta.get("bump_origin_offset")
+    bump_origin_offset = _parse_bump_origin_offset(raw_bump_offset, path)
 
     return TechConfig(
         source_file=path.name,
@@ -120,6 +141,7 @@ def load_tech_config(tech_path: str | Path) -> TechConfig:
         version=str(meta.get("version", "1.2")),
         fpga_analog_mode=meta.get("fpga_analog_mode", "stub"),
         bump_cell=bump_cell,
+        bump_origin_offset=bump_origin_offset,
         side_orient=dict(raw.get("side_orient") or {}),
         ckmux2=ckmux,
         electrical_enums=dict(raw.get("electrical_enums") or {}),

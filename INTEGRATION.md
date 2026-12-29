@@ -43,7 +43,7 @@ pinmux_core -> dft_pad_bypass -> domain-exit isolation -> pinmux_ret_aon -> padr
 | `cell instance master` | Instance exists and is bound to the specified library cell master |
 | `net instance/pin net_name` | Physical helper and signal/analog IO cell supply pins, POC driver, and all POC sinks are electrically connected to the target net |
 | `row instance side row order` | Built-in default verifies placed status; override to also check side, inner/outer row, ring order, and staggered pitch/offset |
-| `bump bump_name net_name x y` | In `flip_chip` mode, bonded bump instance, signal/supply net, and `(x, y)` coordinates match |
+| `bump bump_name net_name x y` | In `flip_chip` mode, bonded bump instance, signal/supply net, and geometric center `(x, y)` match (`.center` -> `.bbox` midpoint -> `.location`, fail-closed; set `bump_origin_offset` in `pad_tech_*.yaml` for ICC2 lower-left origin cells) |
 
 Return integer `1` only when a check succeeds. Missing callbacks, non-`1` returns, or database query errors abort the check script.
 

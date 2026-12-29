@@ -447,3 +447,206 @@ puts "FC_BUMP_OK"
         p_fc = subprocess.run(["tclsh", str(drv)], capture_output=True, text=True)
         assert p_fc.returncode == 0, p_fc.stdout + p_fc.stderr
         assert "FC_BUMP_OK" in p_fc.stdout
+
+
+def test_flip_chip_bump_center_and_origin_offset(tmp_path: Path) -> None:
+    """Verify Innovus .center/.bbox/.location cascade + fail-closed and ICC2 bump_origin_offset."""
+    import re as _re
+
+    runner = CliRunner()
+    fc_spec = _make_demo(tmp_path, "fc_center.xlsx")
+    wb = openpyxl.load_workbook(fc_spec)
+    ws_g = wb["00_Global"]
+    for r in range(2, ws_g.max_row + 1):
+        if ws_g.cell(r, 1).value == "pkg_style":
+            ws_g.cell(r, 2, "flip_chip")
+    ws_p = wb["01_PinList"]
+    uart_tx_coord = ""
+    for r in range(2, ws_p.max_row + 1):
+        coord = f"{340 if ws_p.cell(r, 2).value == 'PAD_UART0_TX' else r * 10},100"
+        ws_p.cell(r, 7, coord)
+        if ws_p.cell(r, 2).value == "PAD_UART0_TX":
+            uart_tx_coord = coord
+    wb.save(fc_spec)
+    wb.close()
+    assert uart_tx_coord == "340,100"
+
+    # 1. Default bump_origin_offset [0, 0]: ICC2 preserves raw coordinates with no offset comment
+    out_def = tmp_path / "out_def"
+    r_def = runner.invoke(
+        main,
+        [
+            "gen",
+            "--spec",
+            str(fc_spec),
+            "--tech",
+            str(ASIC_TECH),
+            "--out",
+            str(out_def),
+            "--targets",
+            "pnr",
+            "--strict",
+        ],
+    )
+    assert r_def.exit_code == 0, r_def.output
+    icc2_def = (out_def / "pnr" / "icc2_io_place.tcl").read_text(encoding="utf-8")
+    assert "Applying tech bump_origin_offset" not in icc2_def
+    assert "create_bump -cell BUMP -name bump_pad_uart0_tx -origin {340 100}" in icc2_def
+
+    # 2. Custom tech with bump_origin_offset [-20, -20] and fractional [-12.5, -12.5]
+    base_tech = yaml.safe_load(ASIC_TECH.read_text(encoding="utf-8"))
+    for tag, off, exp_origin in (
+        ("off20", [-20, -20], "{320 80}"),
+        ("off125", [-12.5, -12.5], "{327.5 87.5}"),
+    ):
+        t_obj = yaml.safe_load(yaml.safe_dump(base_tech))
+        t_obj["bump_origin_offset"] = off
+        t_path = tmp_path / f"tech_{tag}.yaml"
+        t_path.write_text(yaml.safe_dump(t_obj, sort_keys=False), encoding="utf-8")
+        out_off = tmp_path / f"out_{tag}"
+        r_off = runner.invoke(
+            main,
+            [
+                "gen",
+                "--spec",
+                str(fc_spec),
+                "--tech",
+                str(t_path),
+                "--out",
+                str(out_off),
+                "--targets",
+                "pnr",
+                "--strict",
+            ],
+        )
+        assert r_off.exit_code == 0, r_off.output
+        inv_bump = (out_off / "pnr" / "innovus_bump.tcl").read_text(encoding="utf-8")
+        inv_chk = (out_off / "pnr" / "innovus_check.tcl").read_text(encoding="utf-8")
+        icc2_off = (out_off / "pnr" / "icc2_io_place.tcl").read_text(encoding="utf-8")
+        assert "create_bump -cell BUMP -name bump_pad_uart0_tx -location {340 100}" in inv_bump
+        assert "_pinmux_require bump {bump_pad_uart0_tx} {PAD_UART0_TX} {340} {100}" in inv_chk
+        assert "Applying tech bump_origin_offset=" in icc2_off
+        assert f"create_bump -cell BUMP -name bump_pad_uart0_tx -origin {exp_origin}" in icc2_off
+
+    # 3. Tclsh verification of .center -> .bbox -> .location cascade and fail-closed behavior
+    if shutil.which("tclsh"):
+        check_tcl = (out_def / "pnr" / "innovus_check.tcl").read_text(encoding="utf-8")
+        db_lines: list[str] = [
+            'set PINMUX_HIER_PREFIX ""',
+            'set PINMUX_PADRING_INST "u_padring"',
+            "set cell_db [dict create]",
+            "set net_db [dict create]",
+        ]
+        for line in check_tcl.splitlines():
+            mc = _re.match(r'^_pinmux_require cell "([^"]+)" \{([^}]+)\}$', line)
+            if mc:
+                inst = mc.group(1).replace("${PINMUX_HIER_PREFIX}", "").replace("${PINMUX_PADRING_INST}", "u_padring")
+                db_lines.append(f'dict set cell_db "{inst}" "{mc.group(2)}"')
+            mn = _re.match(r'^_pinmux_require net "([^"]+)" \{([^}]+)\}$', line)
+            if mn:
+                pin = mn.group(1).replace("${PINMUX_HIER_PREFIX}", "").replace("${PINMUX_PADRING_INST}", "u_padring")
+                db_lines.append(f'dict set net_db "{pin}" "{mn.group(2)}"')
+
+        drv = tmp_path / "test_bump_modes.tcl"
+        drv.write_text(
+            "\n".join(db_lines)
+            + f"""
+set bump_db [dict create]
+set bump_ctr [dict create]
+set mode "center_over_loc"
+proc create_bump {{args}} {{
+  global bump_db bump_ctr
+  set nm [lindex $args [expr {{[lsearch -exact $args "-name"] + 1}}]]
+  set loc [lindex $args [expr {{[lsearch -exact $args "-location"] + 1}}]]
+  dict set bump_db $nm ""
+  dict set bump_ctr $nm $loc
+}}
+proc assign_signal_to_bump {{args}} {{
+  global bump_db
+  set nm [lindex $args [expr {{[lsearch -exact $args "-bumps"] + 1}}]]
+  set net [lindex $args [expr {{[lsearch -exact $args "-net"] + 1}}]]
+  dict set bump_db $nm $net
+}}
+set PINMUX_SKIP_PHY_PORTS 1
+source "{out_def / "pnr" / "innovus_bump.tcl"}"
+
+proc get_db {{args}} {{
+  global cell_db net_db bump_db bump_ctr mode
+  set a0 [lindex $args 0]
+  set a1 [lindex $args 1]
+  if {{$a0 eq "insts"}} {{ return [expr {{[dict exists $cell_db $a1] ? [list "INST:$a1"] : [list]}}] }}
+  if {{$a0 eq "pins" || $a0 eq "pg_pins"}} {{ return [expr {{[dict exists $net_db $a1] ? [list "PIN:$a1"] : [list]}}] }}
+  if {{$a0 eq "bumps"}} {{ return [expr {{[dict exists $bump_db $a1] ? [list "BUMP:$a1"] : [list]}}] }}
+  if {{$a1 eq ".base_cell.name"}} {{ return [dict get $cell_db [string range $a0 5 end]] }}
+  if {{$a1 eq ".place_status"}} {{ return "placed" }}
+  if {{$a1 eq ".net.name"}} {{
+    if {{[string match "BUMP:*" $a0]}} {{ return [dict get $bump_db [string range $a0 5 end]] }}
+    return [dict get $net_db [string range $a0 4 end]]
+  }}
+  set bnm [string range $a0 5 end]
+  lassign [dict get $bump_ctr $bnm] cx cy
+  if {{$mode eq "center_over_loc"}} {{
+    if {{$a1 eq ".center"}} {{ return [list [list $cx $cy]] }}
+    if {{$a1 eq ".location"}} {{ return [list [expr {{$cx - 20}}] [expr {{$cy - 20}}]] }}
+    return ""
+  }}
+  if {{$mode eq "center_shifted"}} {{
+    if {{$a1 eq ".center"}} {{ return [list [expr {{$cx - 20}}] [expr {{$cy - 20}}]] }}
+    return ""
+  }}
+  if {{$mode eq "bbox_flat"}} {{
+    if {{$a1 eq ".center"}} {{ error "no .center attr" }}
+    if {{$a1 eq ".bbox"}} {{ return [list [list [expr {{$cx - 20}}] [expr {{$cy - 20}}] [expr {{$cx + 20}}] [expr {{$cy + 20}}]]] }}
+    return ""
+  }}
+  if {{$mode eq "bbox_nested"}} {{
+    if {{$a1 eq ".center"}} {{ return [list "" ""] }}
+    if {{$a1 eq ".bbox"}} {{ return [list [list [list [expr {{$cx - 20}}] [expr {{$cy - 20}}]] [list [expr {{$cx + 20}}] [expr {{$cy + 20}}]]]] }}
+    return ""
+  }}
+  if {{$mode eq "loc_fallback"}} {{
+    if {{$a1 eq ".location"}} {{ return [list $cx $cy] }}
+    return ""
+  }}
+  if {{$mode eq "all_empty"}} {{
+    return ""
+  }}
+  if {{$mode eq "non_numeric"}} {{
+    if {{$a1 eq ".location"}} {{ return [list "bad" "coord"] }}
+    return ""
+  }}
+  return ""
+}}
+
+# Mode 1: Stylus .center={{cx cy}} wins over .location={{cx-20 cy-20}}
+source "{out_def / "pnr" / "innovus_check.tcl"}"
+
+# Shifted .center must be rejected
+set mode "center_shifted"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "0"}} {{ puts "SHIFTED_CENTER_PASS"; exit 1 }}
+
+# Mode 2: .bbox flat {{{{x0 y0 x1 y1}}}} midpoint fallback
+set mode "bbox_flat"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "1"}} {{ puts "BBOX_FLAT_FAIL"; exit 1 }}
+
+# Mode 3: .bbox nested {{{{x0 y0}} {{x1 y1}}}} midpoint fallback
+set mode "bbox_nested"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "1"}} {{ puts "BBOX_NESTED_FAIL"; exit 1 }}
+
+# Mode 4: .location fallback when .center and .bbox are empty
+set mode "loc_fallback"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "1"}} {{ puts "LOC_FALLBACK_FAIL"; exit 1 }}
+
+# Mode 5: Fail-closed when all coordinate queries are empty or non-numeric
+set mode "all_empty"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "0"}} {{ puts "FAIL_OPEN_EMPTY"; exit 1 }}
+set mode "non_numeric"
+if {{[pinmux_verify bump bump_pad_uart0_tx PAD_UART0_TX 340 100] ne "0"}} {{ puts "FAIL_OPEN_NON_NUM"; exit 1 }}
+
+puts "BUMP_SIGNOFF_ALL_OK"
+""",
+            encoding="utf-8",
+        )
+        p_bm = subprocess.run(["tclsh", str(drv)], capture_output=True, text=True)
+        assert p_bm.returncode == 0, p_bm.stdout + p_bm.stderr
+        assert "BUMP_SIGNOFF_ALL_OK" in p_bm.stdout

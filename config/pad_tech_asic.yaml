@@ -5,6 +5,9 @@ meta:
   version: "1.2"
 
 bump_cell: "BUMP"
+# Offset from bump geometric center (Spec Bump_Coord) to cell origin for ICC2 create_bump -origin.
+# Use [0, 0] when cell origin is centered; e.g. [-20, -20] for a 40x40 bump cell with lower-left origin.
+bump_origin_offset: [0, 0]
 
 side_orient:
   N: "R180"

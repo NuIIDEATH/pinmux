@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 from ..elaborator import ElaboratedDesign, ensure_elaborated
@@ -12,6 +13,11 @@ _SIDE_INNOVUS = {"N": "top", "S": "bottom", "E": "right", "W": "left"}
 _SIDE_ICC2 = {"N": "top", "S": "bottom", "E": "right", "W": "left"}
 _CORNER_INNOVUS = {"NE": "topright", "NW": "topleft", "SE": "bottomright", "SW": "bottomleft"}
 _CORNER_ICC2 = {"NE": "top_right", "NW": "top_left", "SE": "bottom_right", "SW": "bottom_left"}
+
+
+def _format_coord(val: float) -> str:
+    s = f"{val:.6f}".rstrip("0").rstrip(".")
+    return "0" if s in ("", "-0") else s
 
 
 def emit_pnr(target: ElaboratedDesign | PinmuxIR, out_dir: str | Path) -> list[Path]:
@@ -227,15 +233,32 @@ def _emit_icc2_io(design: ElaboratedDesign, ir: PinmuxIR | None = None) -> str:
         lines.append("")
 
     if ir.global_cfg.pkg_style == "flip_chip":
+        dx, dy = ir.tech.bump_origin_offset
+        has_offset = dx != 0.0 or dy != 0.0
         lines.append("# Flip-chip bump creation (includes ANA_DIRECT; excludes CORNER/BREAKER/POC)")
+        if has_offset:
+            lines.append(
+                f"# Applying tech bump_origin_offset=({_format_coord(dx)}, {_format_coord(dy)}) to center Bump_Coord"
+            )
         phy_icc2_bumps: list[str] = []
         for p in ir.pads:
             if not p.bump_coord or p.pad_kind in ("CORNER", "BREAKER", "POC") or p.ball_no.upper() == "NC":
                 continue
             parts = [c.strip() for c in p.bump_coord.split(",")]
             if len(parts) == 2:
+                if has_offset:
+                    try:
+                        cx, cy = float(parts[0]), float(parts[1])
+                    except ValueError:
+                        continue
+                    if not (math.isfinite(cx) and math.isfinite(cy)):
+                        continue
+                    ox = _format_coord(cx + dx)
+                    oy = _format_coord(cy + dy)
+                else:
+                    ox, oy = parts[0], parts[1]
                 net_name = _resolve_pg_supply_net(ir, p) if p.pad_kind == "PG" else p.pad_name
-                c1 = f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -origin {{{parts[0]} {parts[1]}}}"
+                c1 = f"create_bump -cell {ir.tech.bump_cell} -name bump_{p.reg_lower} -origin {{{ox} {oy}}}"
                 c2 = f"connect_net [get_nets -quiet {net_name}] [get_pins -quiet bump_{p.reg_lower}/*]"
                 if p.pad_kind == "ANA_DIRECT":
                     phy_icc2_bumps.extend([c1, c2])
@@ -496,12 +519,43 @@ def _emit_innovus_check(design: ElaboratedDesign, ir: PinmuxIR | None = None) ->
         "        if {![llength $objs]} { return 0 }",
         "        set obj [lindex $objs 0]",
         "        if {[get_db $obj .net.name] ne $net_name} { return 0 }",
-        "        set loc [get_db $obj .location]",
-        "        if {[llength $loc] == 1 && [llength [lindex $loc 0]] == 2} { set loc [lindex $loc 0] }",
-        "        if {[llength $loc] == 2} {",
-        "          lassign $loc bx by",
-        "          if {[expr {abs($bx - $x) >= 1e-3 || abs($by - $y) >= 1e-3}]} { return 0 }",
+        "        set loc {}",
+        "        catch {",
+        "          set cand [get_db $obj .center]",
+        "          if {[llength $cand] == 1 && [llength [lindex $cand 0]] == 2} { set cand [lindex $cand 0] }",
+        "          if {[llength $cand] == 2 && [string is double -strict [lindex $cand 0]] && [string is double -strict [lindex $cand 1]]} {",
+        "            set loc $cand",
+        "          }",
         "        }",
+        "        if {[llength $loc] != 2} {",
+        "          catch {",
+        "            set bb [get_db $obj .bbox]",
+        "            if {[llength $bb] == 1} { set bb [lindex $bb 0] }",
+        "            if {[llength $bb] == 2 && [llength [lindex $bb 0]] == 2 && [llength [lindex $bb 1]] == 2} {",
+        "              lassign [lindex $bb 0] x0 y0",
+        "              lassign [lindex $bb 1] x1 y1",
+        "              set bb [list $x0 $y0 $x1 $y1]",
+        "            }",
+        "            if {[llength $bb] == 4} {",
+        "              lassign $bb x0 y0 x1 y1",
+        "              if {[string is double -strict $x0] && [string is double -strict $y0] && [string is double -strict $x1] && [string is double -strict $y1]} {",
+        "                set loc [list [expr {($x0 + $x1) / 2.0}] [expr {($y0 + $y1) / 2.0}]]",
+        "              }",
+        "            }",
+        "          }",
+        "        }",
+        "        if {[llength $loc] != 2} {",
+        "          catch {",
+        "            set cand [get_db $obj .location]",
+        "            if {[llength $cand] == 1 && [llength [lindex $cand 0]] == 2} { set cand [lindex $cand 0] }",
+        "            if {[llength $cand] == 2 && [string is double -strict [lindex $cand 0]] && [string is double -strict [lindex $cand 1]]} {",
+        "              set loc $cand",
+        "            }",
+        "          }",
+        "        }",
+        "        if {[llength $loc] != 2} { return 0 }",
+        "        lassign $loc bx by",
+        "        if {[expr {abs($bx - $x) >= 1e-3 || abs($by - $y) >= 1e-3}]} { return 0 }",
         "        return 1",
         "      }",
         "      default { return 0 }",

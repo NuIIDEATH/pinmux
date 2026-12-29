@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
@@ -177,12 +178,19 @@ class TechConfig(BaseModel):
     version: str = "1.2"
     fpga_analog_mode: Literal["stub", "omit"] = "stub"
     bump_cell: str = "BUMP"
+    bump_origin_offset: tuple[float, float] = (0.0, 0.0)
     side_orient: dict[str, str] = Field(default_factory=dict)
     ckmux2: StdCellCkmux | None = None
     electrical_enums: dict[str, list[str]] = Field(default_factory=dict)
     phys_cells: dict[str, PhysCellDef] = Field(default_factory=dict)
     fillers: list[str] = Field(default_factory=list)
     io_cells: dict[str, IoCellDef] = Field(default_factory=dict)
+
+    def model_post_init(self, __context: Any) -> None:
+        if len(self.bump_origin_offset) != 2 or not all(math.isfinite(v) for v in self.bump_origin_offset):
+            raise ValueError(
+                f"Invalid bump_origin_offset: {self.bump_origin_offset!r} (expected two finite numbers [dx, dy])"
+            )
 
 
 class RegFieldDef(BaseModel):

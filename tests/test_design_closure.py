@@ -99,6 +99,11 @@ def test_bad_sheet(spec, changes):
         (LAYOUT, lambda t: t["external_csr_tool"].update(core_cfg_port_pattern="cfg_{reg_lower}")),
         (LAYOUT, lambda t: t["in_mux_reg"].update(name_template="IN_MUX_{signal_lower}")),
         (LAYOUT, lambda t: t["in_mux_reg"].update(base_align=5)),
+        (TECH, lambda t: t.update(bump_origin_offset=[1])),
+        (TECH, lambda t: t.update(bump_origin_offset=["bad", 0])),
+        (TECH, lambda t: t.update(bump_origin_offset=[True, 0])),
+        (TECH, lambda t: t.update(bump_origin_offset=[float("nan"), 0])),
+        (TECH, lambda t: t.update(bump_origin_offset=123)),
     ],
 )
 def test_bad_yaml(spec, path, change):
@@ -108,6 +113,7 @@ def test_bad_yaml(spec, path, change):
     y.write_text(yaml.safe_dump(obj))
     r = generate(spec, **({"tech": y} if path == TECH else {"layout": y}))
     assert r.exit_code == 1 and "ERROR" in r.output, (r.output, r.exception)
+    assert not (spec.parent / "out").exists()
 
 
 def test_snapshot(spec):
