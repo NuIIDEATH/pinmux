@@ -1,0 +1,113 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="380" viewBox="0 0 1200 380"
+     role="img" aria-labelledby="hero-title hero-desc">
+  <title id="hero-title">pinmux_gen — SoC Pinmux Compiler</title>
+  <desc id="hero-desc">pinmux_gen compiles one Excel or YAML pinout specification and foundry IO library into deterministic 4-layer SystemVerilog RTL, SystemRDL 2.0 CSRs, PnR scripts, 3-dialect static SDC, UPF 2.1, JasperGold formal suites, package/PCB handoffs, and an offline interactive HTML viewer.</desc>
+
+  <defs>
+    <pattern id="die-dots-light" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#D5DFEC"/>
+    </pattern>
+  </defs>
+
+  <!-- Canvas background (Silicon Datasheet Paper) -->
+  <rect width="1200" height="380" rx="20" fill="#F8FAFC"/>
+  <rect x="1" y="1" width="1198" height="378" rx="19" fill="url(#die-dots-light)" stroke="#CBD5E1" stroke-width="1.5"/>
+
+  <!-- Silicon die corner fiducials -->
+  <g stroke="#94A3B8" stroke-width="1.5" stroke-linecap="round">
+    <path d="M22 28 H34 M28 22 V34"/>
+    <path d="M1166 28 H1178 M1172 22 V34"/>
+    <path d="M22 352 H34 M28 346 V358"/>
+    <path d="M1166 352 H1178 M1172 346 V358"/>
+  </g>
+
+  <!-- Left column: Identity & Value -->
+  <g id="title-block" transform="translate(64 50)">
+    <rect x="0" y="0" width="388" height="34" rx="17" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.5"/>
+    <circle cx="20" cy="17" r="5" fill="#0284C7"/>
+    <text x="36" y="23" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#0369A1">SOC PINMUX COMPILER · v1.4.0</text>
+
+    <text x="0" y="108" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="64" font-weight="700" letter-spacing="-1.5" fill="#0F172A">pinmux_gen</text>
+
+    <text x="0" y="156" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="400" fill="#334155">One Excel or YAML pinout spec + foundry IO library</text>
+    <text x="0" y="188" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="400" fill="#334155">to deterministic RTL, CSRs, PnR, SDC, UPF &amp; viewer.</text>
+
+    <g transform="translate(0 226)">
+      <rect x="0" y="0" width="156" height="40" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <circle cx="18" cy="20" r="5" fill="#0284C7"/>
+      <text x="34" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#0F172A">4-Layer SV</text>
+
+      <rect x="170" y="0" width="192" height="40" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <circle cx="188" cy="20" r="5" fill="#059669"/>
+      <text x="204" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#0F172A">SystemRDL 2.0</text>
+
+      <rect x="376" y="0" width="196" height="40" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <circle cx="394" cy="20" r="5" fill="#D97706"/>
+      <text x="410" y="26" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#0F172A">SDC · UPF 2.1</text>
+    </g>
+  </g>
+
+  <!-- Right column: Silicon Die Pad-Ring & 4-Layer Architecture -->
+  <g id="die-ring-proof" transform="translate(696 32)">
+    <rect x="26" y="22" width="408" height="272" rx="16" fill="#EFF4F9" stroke="#94A3B8" stroke-width="2"/>
+    <rect x="16" y="12" width="22" height="22" rx="4" fill="#0284C7" fill-opacity="0.16" stroke="#0284C7" stroke-width="1.5"/>
+
+    <g fill="#0284C7" fill-opacity="0.14" stroke="#0284C7" stroke-width="1.5">
+      <rect x="80" y="10" width="30" height="20" rx="4"/>
+      <rect x="132" y="10" width="30" height="20" rx="4"/>
+      <rect x="184" y="10" width="30" height="20" rx="4" fill="#0284C7" fill-opacity="0.92"/>
+      <rect x="236" y="10" width="30" height="20" rx="4"/>
+      <rect x="288" y="10" width="30" height="20" rx="4"/>
+      <rect x="340" y="10" width="30" height="20" rx="4"/>
+    </g>
+    <path d="M199 30 V58" stroke="#0284C7" stroke-width="2.5"/>
+    <circle cx="199" cy="58" r="4" fill="#0284C7"/>
+
+    <g fill="#059669" fill-opacity="0.14" stroke="#059669" stroke-width="1.5">
+      <rect x="80" y="286" width="30" height="20" rx="4"/>
+      <rect x="132" y="286" width="30" height="20" rx="4"/>
+      <polygon points="199,283 211,296 199,309 187,296" fill="#059669" fill-opacity="0.88"/>
+      <rect x="236" y="286" width="30" height="20" rx="4"/>
+      <rect x="288" y="286" width="30" height="20" rx="4"/>
+      <rect x="340" y="286" width="30" height="20" rx="4"/>
+    </g>
+
+    <g fill="#D97706" fill-opacity="0.15" stroke="#D97706" stroke-width="1.5">
+      <rect x="14" y="66" width="20" height="30" rx="4"/>
+      <rect x="14" y="114" width="20" height="30" rx="4"/>
+      <rect x="14" y="162" width="20" height="30" rx="4"/>
+      <rect x="14" y="210" width="20" height="30" rx="4"/>
+    </g>
+    <path d="M14 81 C-2 92, -2 118, 14 129" fill="none" stroke="#0284C7" stroke-width="2" stroke-linecap="round"/>
+
+    <g fill="#0284C7" fill-opacity="0.14" stroke="#0284C7" stroke-width="1.5">
+      <rect x="426" y="66" width="20" height="30" rx="4"/>
+      <rect x="426" y="114" width="20" height="30" rx="4"/>
+      <rect x="426" y="162" width="20" height="30" rx="4"/>
+      <rect x="426" y="210" width="20" height="30" rx="4" fill="none" stroke-dasharray="4 3"/>
+    </g>
+
+    <g transform="translate(52 58)">
+      <rect x="0" y="0" width="356" height="44" rx="7" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <rect x="0" y="0" width="6" height="44" rx="3" fill="#0284C7"/>
+      <text x="18" y="28" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="700" fill="#0F172A">padring</text>
+      <text x="340" y="28" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#64748B">IO · POC · Dual</text>
+
+      <rect x="0" y="52" width="356" height="44" rx="7" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <rect x="0" y="52" width="6" height="44" rx="3" fill="#D97706"/>
+      <text x="18" y="80" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="700" fill="#0F172A">pinmux_ret_aon</text>
+      <text x="340" y="80" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#64748B">Hold · Iso</text>
+
+      <rect x="0" y="104" width="356" height="44" rx="7" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <rect x="0" y="104" width="6" height="44" rx="3" fill="#7C3AED"/>
+      <text x="18" y="132" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="700" fill="#0F172A">dft_pad_bypass</text>
+      <text x="340" y="132" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#64748B">6-Lvl Pri</text>
+
+      <rect x="0" y="156" width="356" height="44" rx="7" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1.2"/>
+      <rect x="0" y="156" width="6" height="44" rx="3" fill="#059669"/>
+      <text x="18" y="184" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="19" font-weight="700" fill="#0F172A">pinmux_core</text>
+      <text x="340" y="184" text-anchor="end" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#64748B">Mux · CKMUX</text>
+    </g>
+  </g>
+</svg>

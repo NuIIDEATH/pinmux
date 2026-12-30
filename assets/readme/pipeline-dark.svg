@@ -1,0 +1,81 @@
+<svg xmlns="http://www.w3.org/2000/svg"
+     width="1200" height="420" viewBox="0 0 1200 420"
+     role="img" aria-labelledby="pipe-title pipe-desc">
+  <title id="pipe-title">pinmux_gen Compiler Pipeline</title>
+  <desc id="pipe-desc">Four-stage deterministic compiler pipeline from Excel or YAML spec and foundry tech YAML through static spec linter, frozen elaborator, and atomic publisher to RTL, CSRs, SW, SDC, UPF, PnR, JasperGold verification, package/PCB handoff, HTML viewer, and manifest.</desc>
+
+  <rect width="1200" height="420" rx="20" fill="#0B0F17" stroke="#253247" stroke-width="1.5"/>
+
+  <text x="52" y="46" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" font-weight="600" fill="#38BDF8">COMPILER ARCHITECTURE · SINGLE SOURCE OF TRUTH</text>
+
+  <g id="stages" transform="translate(52 68)">
+    <rect x="0" y="0" width="242" height="118" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="0" y="0" width="242" height="5" rx="2.5" fill="#38BDF8"/>
+    <text x="20" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">1. Spec + Tech</text>
+    <text x="20" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#A9B8CE">spec.xlsx / .yaml</text>
+    <text x="20" y="100" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">pad_tech_*.yaml</text>
+
+    <path d="M242 59 H278" stroke="#38BDF8" stroke-width="2.5"/>
+    <polygon points="276,52 288,59 276,66" fill="#38BDF8"/>
+
+    <rect x="288" y="0" width="242" height="118" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="288" y="0" width="242" height="5" rx="2.5" fill="#F59E0B"/>
+    <text x="308" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">2. Spec Linter</text>
+    <text x="308" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#A9B8CE">DRC · DFT · SSO</text>
+    <text x="308" y="100" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">--strict gate</text>
+
+    <path d="M530 59 H566" stroke="#38BDF8" stroke-width="2.5"/>
+    <polygon points="564,52 576,59 564,66" fill="#38BDF8"/>
+
+    <rect x="576" y="0" width="242" height="118" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="576" y="0" width="242" height="5" rx="2.5" fill="#10B981"/>
+    <text x="596" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">3. Elaborator</text>
+    <text x="596" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#A9B8CE">Frozen IR (SSOT)</text>
+    <text x="596" y="100" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">WARL · SDC · AON</text>
+
+    <path d="M818 59 H854" stroke="#38BDF8" stroke-width="2.5"/>
+    <polygon points="852,52 864,59 852,66" fill="#38BDF8"/>
+
+    <rect x="864" y="0" width="232" height="118" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="864" y="0" width="232" height="5" rx="2.5" fill="#A78BFA"/>
+    <text x="884" y="40" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">4. Publisher</text>
+    <text x="884" y="74" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#A9B8CE">Atomic + Rollback</text>
+    <text x="884" y="100" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">SHA-256 Guard</text>
+  </g>
+
+  <g stroke="#364763" stroke-width="2" fill="none">
+    <path d="M749 186 V218"/>
+    <path d="M226 218 H974"/>
+    <path d="M226 218 V240"/>
+    <path d="M600 218 V240"/>
+    <path d="M974 218 V240"/>
+  </g>
+  <g fill="#38BDF8">
+    <polygon points="220,236 226,246 232,236"/>
+    <polygon points="594,236 600,246 606,236"/>
+    <polygon points="968,236 974,246 980,236"/>
+  </g>
+
+  <g id="deliverables" transform="translate(52 248)">
+    <rect x="0" y="0" width="348" height="136" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="0" y="0" width="6" height="136" rx="3" fill="#38BDF8"/>
+    <text x="22" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">RTL, Wrappers &amp; CSR</text>
+    <text x="22" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#CBD5E1">4-Layer SV · ref_top</text>
+    <text x="22" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">SystemRDL 2.0 · FPGA Iso</text>
+    <text x="22" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">C99 Header · Linux DTSI</text>
+
+    <rect x="374" y="0" width="348" height="136" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="374" y="0" width="6" height="136" rx="3" fill="#F59E0B"/>
+    <text x="396" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">Signoff &amp; Physical</text>
+    <text x="396" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#CBD5E1">3-Dialect Static SDC</text>
+    <text x="396" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">UPF 2.1 / 1.0 Isolation</text>
+    <text x="396" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">Innovus · ICC2 · Preserve</text>
+
+    <rect x="748" y="0" width="348" height="136" rx="12" fill="#131A26" stroke="#253247" stroke-width="1.5"/>
+    <rect x="748" y="0" width="6" height="136" rx="3" fill="#10B981"/>
+    <text x="770" y="36" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif" font-size="22" font-weight="700" fill="#E6EDF7">Formal, Pkg &amp; Viewer</text>
+    <text x="770" y="68" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#CBD5E1">JasperGold Conn/FPV/Lint</text>
+    <text x="770" y="94" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">S1-S4 Checks · Smoke TB</text>
+    <text x="770" y="120" font-family="ui-monospace, SFMono-Regular, Menlo, monospace" font-size="18" fill="#8B9BB4">Pkg/PCB · HTML · Manifest</text>
+  </g>
+</svg>
