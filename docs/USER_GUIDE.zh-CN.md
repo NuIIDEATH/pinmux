@@ -175,7 +175,7 @@ pinmux_gen yaml2excel --yaml input/pinmux_spec.yaml --tech config/pad_tech_asic.
 | `verify` | `formal_conn_*.csv`、`pinmux_safety_assertions.sv`、`tb_pinmux_smoke.sv`、`jg_conn.tcl`、`jg_conn_map.csv`、`jg_fpv.tcl`、`jg_superlint.tcl` | 自检 smoke TB 与 JasperGold 套件（默认顶层 `pinmux_ref_top`） |
 | `pkg_pcb` | `pkg_pinmap.csv`、`pcb_symbol_pins.csv`、`ibis_map.csv`、`hw_pinout_guide.xlsx` | 封装/PCB 交接文件（含 `Ext_Max_Voltage`） |
 | `html` | `pinmux_viewer.html` | 零依赖离线交互式 Die Ring 与 CSR 查看器 |
-| `manifest` | `pinmux_manifest.yaml`（schema `1.3`） | 顶层集成契约、`scenario_selections`、`artifacts.sdc` 元数据与 `provenance` 哈希 |
+| `manifest` | `pinmux_manifest.yaml`（schema `1.4`） | 顶层集成契约、`upf_contract`、`scenario_selections`、`artifacts.{sdc,upf}` 元数据与 `provenance` 哈希 |
 
 ---
 

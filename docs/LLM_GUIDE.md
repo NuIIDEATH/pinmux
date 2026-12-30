@@ -135,7 +135,7 @@ Targets: `rtl`, `csr`, `pnr`, `sdc`, `upf`, `verify`, `pkg_pcb`, `wrappers`, `sw
 
 ## 4. Machine-Readable Integration Contracts
 
-### 4.1 `manifest/pinmux_manifest.yaml` (`schema_version: "1.3"`)
+### 4.1 `manifest/pinmux_manifest.yaml` (`schema_version: "1.4"`)
 
 - `artifacts.sdc`:
   - `hier_prefix_var`: `"PINMUX_HIER_PREFIX"`
@@ -144,6 +144,11 @@ Targets: `rtl`, `csr`, `pnr`, `sdc`, `upf`, `verify`, `pkg_pcb`, `wrappers`, `sw
   - `strip_markers`: `{preamble_begin: "# @pinmux_preamble_begin", preamble_end: "# @pinmux_preamble_end", epilogue_begin: "# @pinmux_epilogue_begin", epilogue_end: "# @pinmux_epilogue_end"}`
   - `dialects`: `["synopsys", "cadence", "vivado"]`
   - File keys: `func_base`, `exceptions`, `dft_modes: {MODE: path}`, `scenarios: {SCEN: path}`.
+- `artifacts.upf`:
+  - `fragment`, `version`, `hier_prefix_var`, `padring_inst_var`, `skip_phy_ports_var`
+  - `subst_vars`: `{hier_prefix: "PINMUX_HIER_PREFIX", padring_inst: "PINMUX_PADRING_INST", skip_phy_ports: "PINMUX_SKIP_PHY_PORTS"}`
+  - `strip_markers`: `{preamble: ["# @pinmux_upf_preamble_begin", "# @pinmux_upf_preamble_end"], phy_ports: ["# @pinmux_upf_phy_ports_begin", "# @pinmux_upf_phy_ports_end"]}`
+- `upf_contract` (always emitted, SSOT via `collect_upf_contract()`): `{upf_version, padring_inst, pg_in_rtl, split_by_domain, aon, io_banks, port_supplies, pg_connections, sleep_isolations, ana_mixed_checks}`.
 - `scenario_selections`: `{SCEN: {pads: {PAD: {signal, func_idx, dir, is_clock, owner_ip}}, in_muxes: {SIG: PAD}}}`.
 - `provenance`: `{inputs, generator_sha256, artifacts}`.
 

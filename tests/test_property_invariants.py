@@ -505,7 +505,15 @@ def _iter_manifest_paths(obj: Any) -> list[str]:
             out.extend(_iter_manifest_paths(item))
     elif isinstance(obj, dict):
         for k, v in obj.items():
-            if k in ("hier_prefix_var", "padring_inst_var", "subst_vars", "strip_markers", "dialects", "version"):
+            if k in (
+                "hier_prefix_var",
+                "padring_inst_var",
+                "skip_phy_ports_var",
+                "subst_vars",
+                "strip_markers",
+                "dialects",
+                "version",
+            ):
                 continue
             out.extend(_iter_manifest_paths(v))
     return out

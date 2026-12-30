@@ -131,7 +131,7 @@ pinmux_gen init-excel --tech config/pad_tech_asic.yaml --out input/new_soc.xlsx 
 | **3-Dialect Static SDC & UPF 2.1/1.0** | Synopsys / Cadence / Vivado compatible SDC with double-quoted `get_pins` and paired strip markers (`expand_sdc_static`) for Managed XDC / `soc_sdc`, plus IEEE 1801 UPF isolation and supply hookup fragments. |
 | **PnR & Flip-Chip Signoff** | `chip.io`, `innovus_bump.tcl`, fail-closed Common UI `innovus_check.tcl` (`.center` → `.bbox` midpoint → `.location`), ICC2 `icc2_io_place.tcl` with tech `bump_origin_offset`, and phased Synopsys/Cadence preserve scripts. |
 | **Formal & Package Round-Trip** | JasperGold Connectivity (`jg_conn.tcl` + 2-line CSV), FPV S1–S4 (`jg_fpv.tcl`), Superlint (`jg_superlint.tcl`), self-checking `tb_pinmux_smoke.sv`, `hw_pinout_guide.xlsx`, `diff-pkg`, and `diff-spec`. |
-| **Byte-Identical Atomic Publish** | Staged builds with `.pinmux-files.json` SHA-256 tamper protection, rollback on error, and `manifest/pinmux_manifest.yaml` (schema `1.3`) provenance digests. |
+| **Byte-Identical Atomic Publish** | Staged builds with `.pinmux-files.json` SHA-256 tamper protection, rollback on error, and `manifest/pinmux_manifest.yaml` (schema `1.4`, with `upf_contract` & `scenario_selections`) provenance digests. |
 
 ---
 

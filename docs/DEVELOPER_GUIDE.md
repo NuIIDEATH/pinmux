@@ -65,13 +65,13 @@ Any new derived rule belongs in **`elaborator.py`** (`ResolvedPadControl`, `Reso
 | `rtl.py` | `pinmux_pkg.sv`, `pinmux_core_*.sv`, `dft_pad_bypass_*.sv`, `pinmux_ret_aon.sv`, `padring_*.sv` |
 | `wrappers.py` | `pinmux_domain_<dom>_wrap.sv`, `pinmux_ref_top.sv` (`_split_aon_port` uses `rsplit` + `known_pad_lowers` + external port conflict check) |
 | `sdc.py` | 3-dialect SDC files + `expand_sdc_static()` + shared constants `SDC_DIALECTS`, `SDC_SUBST_VARS`, `SDC_STRIP_MARKERS` |
-| `upf.py` | IEEE 1801 UPF 2.1 / 1.0 fragment (skips `is_dual_pad_secondary` in `ANA_MIXED` checklist) |
+| `upf.py` | IEEE 1801 UPF 2.1 / 1.0 fragment with paired strip markers + `collect_upf_contract()` SSOT |
 | `pnr.py` | `chip.io` / `innovus_bump.tcl`, `innovus_check.tcl`, `icc2_io_place.tcl`, `pinmux_preserve_{snps,cdns}.tcl` |
 | `verify.py` | `formal_conn_*.csv`, `pinmux_safety_assertions.sv`, `tb_pinmux_smoke.sv`, `jg_conn.tcl`, `jg_conn_map.csv` (2-line `CONNECTION` + `,COND_EXPR,`), `jg_fpv.tcl`, `jg_superlint.tcl` |
 | `sw.py` | `<chip>_pinmux.h` (32/64-bit `ULL` masks, per-scenario tables from `scenario_selections`), `<chip>_pinctrl.dtsi` (`bias-bus-hold;` for `KEEPER`, unique `*_alt_<pad>_<sig>` IN_MUX nodes) |
 | `pkg_pcb.py` | `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx` (includes `Ext_Max_Voltage`) |
 | `html.py` | Single-file offline `pinmux_viewer.html` from `src/pinmux_gen/assets/viewer.{html,css,js}` (single-pass `re.sub`, no `innerHTML` on dynamic data) |
-| `manifest.py` | `pinmux_manifest.yaml` (schema `1.3`) |
+| `manifest.py` | `pinmux_manifest.yaml` (schema `1.4`, includes `upf_contract` and `artifacts.upf` metadata) |
 
 ---
 
@@ -93,7 +93,7 @@ Every file under `out/sdc/*.sdc` strictly follows:
 3. Pure static body: only comments, blank lines, `set_case_analysis`, and `set_false_path -through`, with **every** `get_pins -quiet "..."` argument double-quoted and bus indices escaped (`\[0\]`, `\[*\]`).
 4. `# @pinmux_epilogue_begin` ... `# @pinmux_epilogue_end` (`unset -nocomplain _pmx_hp _pmx_padring`).
 
-`pinmux_manifest.yaml` (`schema_version: "1.3"`) exposes `artifacts.sdc.{hier_prefix_var, padring_inst_var, subst_vars, strip_markers, dialects}` directly from `sdc.py` constants.
+`pinmux_manifest.yaml` (`schema_version: "1.4"`) exposes `artifacts.sdc.{hier_prefix_var, padring_inst_var, subst_vars, strip_markers, dialects}` from `sdc.py` constants, plus `artifacts.upf.{hier_prefix_var, padring_inst_var, skip_phy_ports_var, subst_vars, strip_markers}` and top-level `upf_contract` from `upf.py:collect_upf_contract()`.
 
 ### 3.3 Flip-Chip Bump Coordinate Contract
 

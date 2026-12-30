@@ -135,9 +135,9 @@ def test_full_asic_gen_and_rdl_compile(tmp_path: Path) -> None:
     assert "inout  wire        usb0_dp" not in padring_text
     assert "ANA_DIRECT PAD_USB0_DP" in padring_text
 
-    # Check manifest v1.3 schema
+    # Check manifest v1.4 schema
     manifest = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
-    assert manifest["schema_version"] == "1.3"
+    assert manifest["schema_version"] == "1.4"
     assert manifest["meta"]["target"] == "asic"
     assert manifest["artifacts"]["sdc"]["hier_prefix_var"] == "PINMUX_HIER_PREFIX"
     assert manifest["artifacts"]["sdc"]["padring_inst_var"] == "PINMUX_PADRING_INST"
@@ -399,7 +399,7 @@ def test_pkg_diff_pass_and_failures(tmp_path: Path) -> None:
 
 
 def test_soc_sdc_manifest_contract_and_empty_scenarios(tmp_path: Path) -> None:
-    """Verify manifest v1.3 scenario_selections parity with SDC and empty-scenario handling."""
+    """Verify manifest v1.4 scenario_selections parity with SDC and empty-scenario handling."""
     spec = _make_demo_spec(tmp_path)
     out = tmp_path / "out_contract"
     runner = CliRunner()
@@ -410,7 +410,7 @@ def test_soc_sdc_manifest_contract_and_empty_scenarios(tmp_path: Path) -> None:
     assert res.exit_code == 0, res.output
 
     manifest = yaml.safe_load((out / "manifest" / "pinmux_manifest.yaml").read_text(encoding="utf-8"))
-    assert manifest["schema_version"] == "1.3"
+    assert manifest["schema_version"] == "1.4"
     assert manifest["artifacts"]["sdc"]["hier_prefix_var"] == "PINMUX_HIER_PREFIX"
     assert manifest["artifacts"]["sdc"]["padring_inst_var"] == "PINMUX_PADRING_INST"
     assert manifest["artifacts"]["sdc"]["dialects"] == ["synopsys", "cadence", "vivado"]

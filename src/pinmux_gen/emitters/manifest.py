@@ -1,4 +1,4 @@
-"""Top-level integration contract emitter: pinmux_manifest.yaml (v1.3 schema)."""
+"""Top-level integration contract emitter: pinmux_manifest.yaml (v1.4 schema)."""
 
 from __future__ import annotations
 
@@ -14,6 +14,7 @@ from ..ir import PinmuxIR
 from ..publication import SNAPSHOT, source_digest
 from ..utils import sha256_file, signal_to_port_base, to_sv_ident, write_text_file
 from .sdc import SDC_DIALECTS, SDC_STRIP_MARKERS, SDC_SUBST_VARS
+from .upf import UPF_STRIP_MARKERS, UPF_SUBST_VARS, collect_upf_contract
 
 _BUS_IDX_RE = re.compile(r"^([A-Za-z0-9_]+)\[(\d+)\]$")
 
@@ -147,7 +148,15 @@ def emit_manifest(
         }
 
     if "upf" in targets and upf_file is not None:
-        artifacts["upf"] = {"fragment": _rel(upf_file), "version": ir.global_cfg.upf_version}
+        artifacts["upf"] = {
+            "fragment": _rel(upf_file),
+            "version": ir.global_cfg.upf_version,
+            "hier_prefix_var": UPF_SUBST_VARS["hier_prefix"],
+            "padring_inst_var": UPF_SUBST_VARS["padring_inst"],
+            "skip_phy_ports_var": UPF_SUBST_VARS["skip_phy_ports"],
+            "subst_vars": dict(UPF_SUBST_VARS),
+            "strip_markers": {k: list(v) for k, v in UPF_STRIP_MARKERS.items()},
+        }
 
     if "pnr" in targets and pnr_files:
         pnr_map: dict[str, str] = {}
@@ -344,7 +353,7 @@ def emit_manifest(
     }
 
     data: dict[str, Any] = {
-        "schema_version": "1.3",
+        "schema_version": "1.4",
         "meta": meta,
         "provenance": {
             "inputs": ir.input_hashes,
@@ -356,6 +365,7 @@ def emit_manifest(
         "clock_pins": [cp.model_dump() for cp in ir.clock_pins],
         "signal_to_pads": signal_to_pads,
         "analog_connections": analog_connections,
+        "upf_contract": collect_upf_contract(design, _ir=ir),
         "scenario_selections": scenario_selections,
         "artifacts": artifacts,
     }

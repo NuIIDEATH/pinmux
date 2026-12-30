@@ -65,13 +65,13 @@ Excel (.xlsx) / YAML (.yaml) + pad_tech_*.yaml (+ reg_layout.yaml)
 | `rtl.py` | `pinmux_pkg.sv`、`pinmux_core_*.sv`、`dft_pad_bypass_*.sv`、`pinmux_ret_aon.sv`、`padring_*.sv` |
 | `wrappers.py` | `pinmux_domain_<dom>_wrap.sv`、`pinmux_ref_top.sv`（`_split_aon_port` 使用 `rsplit` + `known_pad_lowers` + 外部端口冲突检测） |
 | `sdc.py` | 三方言 SDC、`expand_sdc_static()` 及单源常量 `SDC_DIALECTS`、`SDC_SUBST_VARS`、`SDC_STRIP_MARKERS` |
-| `upf.py` | IEEE 1801 UPF 2.1 / 1.0 片段（`ANA_MIXED` 清单跳过 `is_dual_pad_secondary`） |
+| `upf.py` | IEEE 1801 UPF 2.1 / 1.0 片段（含成对剥离标记与 `collect_upf_contract()` 单一数据源） |
 | `pnr.py` | `chip.io` / `innovus_bump.tcl`、`innovus_check.tcl`、`icc2_io_place.tcl`、`pinmux_preserve_{snps,cdns}.tcl` |
 | `verify.py` | `formal_conn_*.csv`、`pinmux_safety_assertions.sv`、`tb_pinmux_smoke.sv`、`jg_conn.tcl`、`jg_conn_map.csv`（2 行 `CONNECTION` + `,COND_EXPR,`）、`jg_fpv.tcl`、`jg_superlint.tcl` |
 | `sw.py` | `<chip>_pinmux.h`（32/64-bit `ULL` 掩码、消费 `scenario_selections` 的分场景表）、`<chip>_pinctrl.dtsi`（`KEEPER` → `bias-bus-hold;`、唯一 `*_alt_<pad>_<sig>` IN_MUX 节点） |
 | `pkg_pcb.py` | `pkg_pinmap.csv`、`pcb_symbol_pins.csv`、`ibis_map.csv`、`hw_pinout_guide.xlsx`（含 `Ext_Max_Voltage`） |
 | `html.py` | 单文件离线 `pinmux_viewer.html`（消费 `src/pinmux_gen/assets/viewer.{html,css,js}`，单遍 `re.sub`，动态数据禁用 `innerHTML`） |
-| `manifest.py` | `pinmux_manifest.yaml`（schema `1.3`） |
+| `manifest.py` | `pinmux_manifest.yaml`（schema `1.4`，含 `upf_contract` 与 `artifacts.upf` 元数据） |
 
 ---
 
@@ -93,7 +93,7 @@ Excel (.xlsx) / YAML (.yaml) + pad_tech_*.yaml (+ reg_layout.yaml)
 3. 纯静态约束主体：仅允许注释、空行、`set_case_analysis`、`set_false_path -through`，且**所有** `get_pins -quiet "..."` 路径均以双引号包裹并保留总线转义（`\[0\]`、`\[*\]`）。
 4. `# @pinmux_epilogue_begin` ... `# @pinmux_epilogue_end`（`unset -nocomplain _pmx_hp _pmx_padring`）。
 
-`pinmux_manifest.yaml`（`schema_version: "1.3"`）在 `artifacts.sdc` 下直接引用 `sdc.py` 的 `SDC_SUBST_VARS`、`SDC_STRIP_MARKERS`、`SDC_DIALECTS`。
+`pinmux_manifest.yaml`（`schema_version: "1.4"`）在 `artifacts.sdc` 下直接引用 `sdc.py` 的 `SDC_SUBST_VARS`、`SDC_STRIP_MARKERS`、`SDC_DIALECTS`，并在 `artifacts.upf` 与顶层 `upf_contract` 下直接引用 `upf.py` 的 `UPF_SUBST_VARS`、`UPF_STRIP_MARKERS` 与 `collect_upf_contract()`。
 
 ### 3.3 Flip-Chip Bump 坐标契约
 

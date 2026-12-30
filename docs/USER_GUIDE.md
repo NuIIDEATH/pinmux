@@ -175,7 +175,7 @@ Key capabilities:
 | `verify` | `formal_conn_*.csv`, `pinmux_safety_assertions.sv`, `tb_pinmux_smoke.sv`, `jg_conn.tcl`, `jg_conn_map.csv`, `jg_fpv.tcl`, `jg_superlint.tcl` | Self-checking smoke TB + JasperGold suite (defaults to `pinmux_ref_top`) |
 | `pkg_pcb` | `pkg_pinmap.csv`, `pcb_symbol_pins.csv`, `ibis_map.csv`, `hw_pinout_guide.xlsx` | Package/PCB handoff including `Ext_Max_Voltage` |
 | `html` | `pinmux_viewer.html` | Zero-dependency offline die-ring & CSR viewer |
-| `manifest` | `pinmux_manifest.yaml` (schema `1.3`) | Top-level contract, `scenario_selections`, `artifacts.sdc` metadata, `provenance` SHA-256 digests |
+| `manifest` | `pinmux_manifest.yaml` (schema `1.4`) | Top-level contract, `upf_contract`, `scenario_selections`, `artifacts.{sdc,upf}` metadata, `provenance` SHA-256 digests |
 
 ---
 
