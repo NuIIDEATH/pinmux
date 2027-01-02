@@ -508,6 +508,7 @@ def _check_uniqueness_and_collisions(ir: PinmuxIR, res: LintResult) -> None:
         seen_bank_ci[bk] = bname
 
     reg_align = max(1, ir.reg_layout.reg_width // 8)
+    max_reg_offset = (1 << 32) - reg_align
     for p in ir.pads:
         if p.ring_order in seen_ring_order:
             res.add_error(
@@ -579,6 +580,12 @@ def _check_uniqueness_and_collisions(ir: PinmuxIR, res: LintResult) -> None:
                     _pad_loc(p),
                     f"Manual Reg_Offset {p.reg_offset} must be >= 0 and aligned to {reg_align} bytes",
                 )
+            if p.reg_offset > max_reg_offset:
+                res.add_error(
+                    "E_REG_OFFSET_RANGE",
+                    _pad_loc(p),
+                    f"Reg_Offset 0x{p.reg_offset:X} exceeds 32-bit CSR address space (max 0x{max_reg_offset:X})",
+                )
             key = (p.csr_group, p.reg_offset)
             if key in seen_offsets:
                 res.add_error(
@@ -636,6 +643,12 @@ def _check_uniqueness_and_collisions(ir: PinmuxIR, res: LintResult) -> None:
         if im.reg_offset is not None:
             if im.reg_offset < 0 or im.reg_offset % reg_align:
                 res.add_error("E_REG_OFFSET_ALIGN", im.reg_name, f"Unaligned offset {im.reg_offset}")
+            if im.reg_offset > max_reg_offset:
+                res.add_error(
+                    "E_REG_OFFSET_RANGE",
+                    f"IN_MUX:{sig_name}",
+                    f"IN_MUX Reg_Offset 0x{im.reg_offset:X} exceeds 32-bit CSR address space (max 0x{max_reg_offset:X})",
+                )
             key = (im.csr_group, im.reg_offset)
             if key in seen_offsets:
                 res.add_error(

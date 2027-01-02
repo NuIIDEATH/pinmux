@@ -115,6 +115,7 @@ class ResolvedScenarioPadSelection(BaseModel):
     dir: str
     is_clock: bool
     owner_ip: str
+    clear_ana_en: bool = False
 
 
 class ResolvedScenarioSelection(BaseModel):
@@ -374,16 +375,21 @@ def _elaborate_sdc_cases(
             p_obj: Pad,
             f_idx_val: int,
             target_pads: dict[str, ResolvedScenarioPadSelection],
-        ) -> None:
+        ) -> ResolvedScenarioPadSelection:
             sig_n = p_obj.funcs.get(f_idx_val, "")
             attr = ir.signal_attrs.get(sig_n)
-            target_pads[p_obj.pad_name] = ResolvedScenarioPadSelection(
+            rp = pad_by_name[p_obj.pad_name]
+            clear_ana_en = p_obj.pad_kind == "ANA_MIXED" and "ana_en" in {fn for fn, _ in rp.warl_fields}
+            sel = ResolvedScenarioPadSelection(
                 signal=sig_n,
                 func_idx=f_idx_val,
                 dir=attr.dir if attr else "",
                 is_clock=bool(attr.is_clock) if attr else False,
                 owner_ip=attr.owner_ip if attr else "",
+                clear_ana_en=clear_ana_en,
             )
+            target_pads[p_obj.pad_name] = sel
+            return sel
 
         def _append_pad_fs_and_ana(
             p_obj: Pad,
@@ -391,6 +397,7 @@ def _elaborate_sdc_cases(
             target_assigns: list[tuple[str, int]],
             fs_seen: set[str],
             ana_seen: set[str],
+            clear_ana_en: bool,
         ) -> None:
             rp = pad_by_name[p_obj.pad_name]
             if p_obj.has_mux and "func_sel" in dict(rp.warl_fields) and p_obj.pad_name not in fs_seen:
@@ -401,12 +408,10 @@ def _elaborate_sdc_cases(
                 else:
                     for b in range(fs_w):
                         target_assigns.append((f"*/{fs_port}\\[{b}\\]", (f_idx_val >> b) & 1))
-            if p_obj.pad_kind == "ANA_MIXED" and p_obj.pad_name not in ana_seen:
-                warl_names = {fn for fn, _ in rp.warl_fields}
-                if "ana_en" in warl_names:
-                    ana_seen.add(p_obj.pad_name)
-                    ana_port = pat.format(reg_lower=p_obj.reg_lower, field_lower="ana_en")
-                    target_assigns.append((f"*/{ana_port}", 0))
+            if clear_ana_en and p_obj.pad_name not in ana_seen:
+                ana_seen.add(p_obj.pad_name)
+                ana_port = pat.format(reg_lower=p_obj.reg_lower, field_lower="ana_en")
+                target_assigns.append((f"*/{ana_port}", 0))
 
         for e in entries:
             pad = ir.get_pad(e.pad_name)
@@ -417,8 +422,8 @@ def _elaborate_sdc_cases(
                 if e.lock_func.isdigit()
                 else next((idx for idx, name in pad.funcs.items() if name == e.lock_func), 0)
             )
-            _record_pad_sel(pad, f_idx, sc_pads)
-            _append_pad_fs_and_ana(pad, f_idx, assigns, emitted_fs_pads, emitted_ana_pads)
+            psel = _record_pad_sel(pad, f_idx, sc_pads)
+            _append_pad_fs_and_ana(pad, f_idx, assigns, emitted_fs_pads, emitted_ana_pads, psel.clear_ana_en)
             if e.lock_inmux_pad:
                 sig_name = e.lock_func if not e.lock_func.isdigit() else pad.funcs.get(int(e.lock_func), "")
                 im = ir.in_muxes.get(sig_name)
@@ -440,8 +445,15 @@ def _elaborate_sdc_cases(
                     if src is not None and src.pad_name not in explicit_pads:
                         src_pad = ir.get_pad(src.pad_name)
                         if src_pad is not None:
-                            _record_pad_sel(src_pad, src.func_idx, sc_pads)
-                            _append_pad_fs_and_ana(src_pad, src.func_idx, assigns, emitted_fs_pads, emitted_ana_pads)
+                            src_sel = _record_pad_sel(src_pad, src.func_idx, sc_pads)
+                            _append_pad_fs_and_ana(
+                                src_pad,
+                                src.func_idx,
+                                assigns,
+                                emitted_fs_pads,
+                                emitted_ana_pads,
+                                src_sel.clear_ana_en,
+                            )
 
         sc_sel = ResolvedScenarioSelection(
             pads=dict(sorted(sc_pads.items())),
